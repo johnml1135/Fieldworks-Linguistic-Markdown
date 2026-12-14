@@ -53,32 +53,43 @@ The key names above (`writing-systems`, `direction`, LDML-style) are fixed by ow
 - R-L1-13: A file name never decides whether a file is FWMD. `.fw.md` is recommended, any name works, and a checker does not look at the name.
 - R-L1-14: An attribute block is read only when it is well formed: each item is `#id`, `.class` or `key=value` with a non-empty value. Otherwise the text stays literal and no diagnostic is given by either checker, as in Pandoc (`[d]{lang=q q}`, `[e]{x=}`, `[f]{.v lang}`). (`l1-malformed-attributes`)
 - R-L1-16: A `keyboard:` value is `keyman:<id>`, where `<id>` is a Keyman keyboard id of one or more of `a-z`, `0-9` and `_`, or `system:<layout>`, where `<layout>` is an operating-system keyboard layout name or id, kept opaque and not empty. Any other value is the warning `fwmd.ws.bad-keyboard`, given on the line of the `keyboard:` key (front matter has no column). `resolveWritingSystem` returns the value as written in `keyboard` and, when it is valid, the parsed `keyboardRef: {kind: 'keyman' | 'system', id}`. Rendering ignores the keyboard. (`l1-check-bad-keyboard`)
+- R-L1-17: A tag with no explicit script subtag gets the likely script of its language (resolution step 3), and with it the direction and font of that script: `ta` resolves to Taml, `ltr` and a Tamil font; `ar` to `rtl`; `seh` to Latn and the Latn font. An unknown or private-use tag resolves to the tag only. (`l1-likely-script`)
 - R-L1-11: BCP 47 tags are compared case-insensitively: against front matter keys, `vernacular`, `analysis`, and each other. The tag is written to the output as the author wrote it. (`l1-case-insensitive-tag`)
 - `ws=` from earlier Motif drafts is not accepted and has no alias.
 
-**Writing-system resolution.** For each of name, font, direction and keyboard, the first match wins: (1) front matter `writing-systems:`; (2) project LDML; (3) SIL langtags.json; (4) script defaults. A `dir` written on the element beats all of these.
+**Writing-system resolution.** For each of name, font, direction and keyboard, the first match wins: (1) front matter `writing-systems:`; (2) project LDML; (3) the likely script of the language from SIL langtags.json, which then gives direction and font; (4) script defaults. A `dir` written on the element beats all of these.
 
-**Implemented: steps 1 and 4 only.** Step 2 (LDML) and step 3 (langtags.json) are specified here but not implemented in either implementation; nothing reads `writing-systems-dir:`. Step 4 covers direction and font; it has no keyboard (a keyboard comes from front matter only, R-L1-16).
+**Implemented: steps 1, 3 and 4.** Step 2 (LDML) is specified here but not implemented in either implementation; nothing reads `writing-systems-dir:`. Step 4 covers direction and font; it has no keyboard (a keyboard comes from front matter only, R-L1-16).
 
-Step 4 uses a built-in table. The script is the explicit script subtag of the tag (`ar-Latn` is Latn) or, when there is none, the script of the language for these languages only: `ar fa ur ps sd ug ckb` Arab; `he iw yi` Hebr; `dv` Thaa; `syr arc` Syrc. A tag with no script subtag and a language not in this list has no known script, hence no known direction and no default font (`seh`, `en`).
+Step 3 is a language-to-script table generated at build time from SIL langtags.json (release 26503.1554, data version 1.4 of 2026-11-06; MIT licence, Copyright (c) 2019-2025 SIL International; generator `tools/gen-likely-script.mjs`; generated tables `packages/markdown-it-fwmd/src/likely-script.ts` and `filters/fwmd-likely-script.lua`). It covers about 7,700 languages, minority languages included. The script of a tag is its explicit script subtag (`ar-Latn` is Latn) or, when there is none, the likely script of its language subtag (`ta` Taml, `ar` Arab, `seh` Latn, `sme` Latn, `zh` Hans, `ja` Jpan). A private-use tag (`x-...`), a script in the private-use range Qaaa-Qabx, and a language langtags does not list have no script, hence no direction and no default font. Special script codes (Zxxx, Zyyy, Zzzz) are not scripts and are not in the table.
 
-Known limitation: until steps 2 and 3 exist, a tag outside this table gets no font and no `dir` from FWMD. Accepted for the draft.
+Known limitation: only step 2 (project LDML) is unimplemented. A tag that steps 1, 3 and 4 do not cover gets no font and no `dir` from FWMD.
+
+**Script defaults (step 4).** Direction is `rtl` for Arab, Hebr, Syrc, Thaa, Nkoo, Adlm, Rohg, Mand and Samr, and `ltr` for every other script. The font is an SIL font where one exists for the script, otherwise the Noto family name (Noto Sans where there is no Noto Serif). The variant `fonipa` gives Doulos SIL and beats the script font. Fixtures: `l1-font-by-script`, `l1-likely-script`.
 
 | Script | Direction | Default font |
 |---|---|---|
+| Latn, Cyrl | ltr | Charis SIL |
+| Grek | ltr | Gentium Plus |
 | Arab | rtl | Scheherazade New |
 | Hebr | rtl | Ezra SIL |
 | Ethi | ltr | Abyssinica SIL |
 | Deva | ltr | Annapurna SIL |
-| Latn | ltr | Charis SIL |
-| Cyrl | ltr | Charis SIL |
+| Mymr | ltr | Padauk |
+| Khmr | ltr | Mondulkiri |
+| Taml, Telu, Knda, Mlym | ltr | Noto Serif Tamil, Telugu, Kannada, Malayalam |
+| Beng, Gujr, Guru, Sinh | ltr | Noto Serif Bengali, Gujarati, Gurmukhi, Sinhala |
+| Orya | ltr | Noto Sans Oriya |
+| Thai, Laoo, Tibt | ltr | Noto Serif Thai, Lao, Tibetan |
+| Hans, Hant, Jpan, Kore | ltr | Noto Serif CJK SC, TC, JP, KR |
+| Armn, Geor | ltr | Noto Serif Armenian, Georgian |
 | other rtl scripts (Syrc, Thaa, Nkoo, Adlm, Rohg, Mand, Samr) | rtl | none |
 | any other script | ltr | none |
 
 The variant `fonipa` (IPA) gives the font Doulos SIL, and the direction ltr when no script is known. It beats the script's font.
 
 - R-L1-7: Front matter wins over defaults, per property: a front matter entry with only `direction` still gets the script's font. (`l1-resolution-front-matter-wins`, `l1-fm-font`)
-- R-L1-8: `dir` is written whenever the direction is known, both `ltr` and `rtl`: from front matter, else from the table above. It is not written when the direction is unknown. (`l1-rtl-script-default`, `l1-font-by-script`)
+- R-L1-8: `dir` is written whenever the direction is known, both `ltr` and `rtl`: from front matter, else from the script table (step 4). It is not written when the direction is unknown. (`l1-rtl-script-default`, `l1-font-by-script`)
 - R-L1-9: An explicit `dir=` on the element wins. (`l1-explicit-dir-wins`)
 - R-L1-10: The font is written as `style="font-family: 'Name'"` in HTML. In LaTeX, a tag with a font, or one babel does not know, gets a switch `{\fwmdswitch{tag} ...}` that the filter defines with fontspec; the filter also emits `\usepackage{fontspec}`, and `\usepackage{gb4e}` when there is an example, through `header-includes`. The LaTeX output needs xelatex or lualatex and is **not compiled** by the test suite or by the authors of this draft (no TeX in the environment); only its text is checked. (`l1-fm-font`, `test_latex_smoke`, `test_latex_group_and_script_fonts`)
 - A difference between front matter and LDML is reported as info, never an error; with step 2 unimplemented, that info is never emitted.

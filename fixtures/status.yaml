@@ -272,3 +272,7 @@ l1-check-bad-keyboard:
   check-pandoc-fwmd: pass
   check-markdown-it-fwmd: pass
   mystmd: xfail
+l1-likely-script:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail

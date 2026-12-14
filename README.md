@@ -87,8 +87,8 @@ Notes for editor authors:
 - A span that runs over several lines is reported on the line where it starts.
 - `resolveWritingSystem` takes a tag, not a class. The caller maps `.v` to the front matter's `vernacular` and `.a` to `analysis` before calling.
 - An element's own `dir=` beats every resolution step, so apply it after the result.
-- Resolution follows the spec order as far as it is implemented: front matter, then the built-in script defaults. A property with neither is left out, and `keyboard` comes only from front matter.
+- Resolution follows the spec order as far as it is implemented: front matter (step 1), the language's likely script from SIL langtags (step 3), then the built-in script defaults for direction and font (step 4). Step 2 (project LDML) is not implemented; supply those writing systems yourself. A property with no answer is left out, and `keyboard` comes only from front matter (`keyman:<id>` or `system:<layout>`; `keyboardRef` is the parsed form).
 - Malformed attribute blocks such as `[d]{lang=q q}` are plain text in Pandoc and here, so they get no diagnostic and no writing system.
-- `node dist/cli.js --check file.md` prints the diagnostics as JSON lines on stderr, as `fwmd.lua` does, and exits 1 on an error.
+- `node packages/markdown-it-fwmd/dist/cjs/cli.js --check file.md` prints the diagnostics as JSON lines on stderr, as `fwmd.lua` does, and exits 1 on an error.
 
 Render: `pandoc -f commonmark_x-smart-emoji-alerts-tex_math_dollars-definition_lists-task_lists-implicit_header_references -L filters/fwmd.lua -t html file.md`. Check: see the spec's "Check mode".

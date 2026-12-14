@@ -32,7 +32,7 @@ test('script defaults: explicit script, language script, unknown', () => {
   assert.deepStrictEqual(resolveWritingSystem('he'), { tag: 'he', font: 'Ezra SIL', direction: 'rtl' });
   assert.deepStrictEqual(resolveWritingSystem('ar-Latn'), { tag: 'ar-Latn', font: 'Charis SIL', direction: 'ltr' });
   assert.deepStrictEqual(resolveWritingSystem('syr'), { tag: 'syr', direction: 'rtl' });
-  assert.deepStrictEqual(resolveWritingSystem('seh'), { tag: 'seh' }); // no known script: nothing guessed
+  assert.deepStrictEqual(resolveWritingSystem('xx'), { tag: 'xx' }); // no known script: nothing guessed
 });
 
 test('fonipa gives Doulos SIL, and beats the script font', () => {
@@ -82,4 +82,29 @@ test('check() warns fwmd.ws.bad-keyboard on the line of the keyboard key', () =>
     ['fwmd.ws.bad-keyboard', 'warning', 5],
     ['fwmd.ws.bad-keyboard', 'warning', 7],
   ]);
+});
+
+test('step 3: the likely script of the language (SIL langtags) gives script, direction and font', () => {
+  assert.deepStrictEqual(resolveWritingSystem('ta'), { tag: 'ta', font: 'Noto Serif Tamil', direction: 'ltr' });
+  assert.deepStrictEqual(resolveWritingSystem('ar'), { tag: 'ar', font: 'Scheherazade New', direction: 'rtl' });
+  assert.deepStrictEqual(resolveWritingSystem('seh'), { tag: 'seh', font: 'Charis SIL', direction: 'ltr' });
+  assert.strictEqual(resolveWritingSystem('sme').font, 'Charis SIL'); // a 3-letter code that langtags files under 'se'
+  assert.strictEqual(resolveWritingSystem('zh').font, 'Noto Serif CJK SC');
+  assert.strictEqual(resolveWritingSystem('zh-Hant').font, 'Noto Serif CJK TC');
+  assert.strictEqual(resolveWritingSystem('my').font, 'Padauk');
+  assert.strictEqual(resolveWritingSystem('km').font, 'Mondulkiri');
+  assert.strictEqual(resolveWritingSystem('SEH').font, 'Charis SIL'); // case-insensitive
+});
+
+test('unknown and private-use tags resolve to the tag only', () => {
+  for (const tag of ['xx', 'x-foo', 'x-seh', 'qaa', '']) assert.deepStrictEqual(resolveWritingSystem(tag), { tag });
+});
+
+test('every script in the font table has a font and a direction', () => {
+  const scripts = 'Taml Telu Knda Mlym Beng Gujr Guru Orya Sinh Mymr Khmr Thai Laoo Tibt Hans Hant Jpan Kore Ethi Armn Geor Grek'.split(' ');
+  for (const s of scripts) {
+    const r = resolveWritingSystem('und-' + s);
+    assert.ok(r.font, s);
+    assert.strictEqual(r.direction, 'ltr', s);
+  }
 });

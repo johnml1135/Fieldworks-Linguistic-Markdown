@@ -1,6 +1,7 @@
 // Writing-system resolution (spec L1). Steps 1 (front matter), 3 (likely script) and 4 (script defaults).
 // This module (and yaml.ts) must never import markdown-it: it is the './ws' entry point of the package.
 import { Meta, splitFrontMatter } from './yaml.js';
+import { LIKELY_SCRIPT_DATA } from './likely-script.js';
 
 export interface WsProps { name?: string; font?: string; direction?: string; keyboard?: string }
 export interface KeyboardRef { kind: 'keyman' | 'system'; id: string }
@@ -27,30 +28,44 @@ export function parseKeyboard(value: string): KeyboardRef | undefined {
   return undefined;
 }
 
-// Step 4 of the resolution order: script defaults from a small built-in table.
+// Step 4 of the resolution order: script defaults from a built-in table (spec L1, "Script defaults").
 const RTL_SCRIPTS = new Set(['Arab', 'Hebr', 'Syrc', 'Thaa', 'Nkoo', 'Adlm', 'Rohg', 'Mand', 'Samr']);
-const LANG_SCRIPT: { [lang: string]: string } = {
-  ar: 'Arab', fa: 'Arab', ur: 'Arab', ps: 'Arab', sd: 'Arab', ug: 'Arab', ckb: 'Arab',
-  he: 'Hebr', iw: 'Hebr', yi: 'Hebr', dv: 'Thaa', syr: 'Syrc', arc: 'Syrc',
-};
+// An SIL font where one exists for the script; otherwise the Noto family (Noto Sans where there is no Noto Serif).
 const SCRIPT_FONT: { [script: string]: string } = {
-  Arab: 'Scheherazade New', Hebr: 'Ezra SIL', Ethi: 'Abyssinica SIL',
-  Deva: 'Annapurna SIL', Latn: 'Charis SIL', Cyrl: 'Charis SIL',
+  Latn: 'Charis SIL', Cyrl: 'Charis SIL', Grek: 'Gentium Plus',
+  Arab: 'Scheherazade New', Hebr: 'Ezra SIL', Ethi: 'Abyssinica SIL', Deva: 'Annapurna SIL',
+  Mymr: 'Padauk', Khmr: 'Mondulkiri',
+  Taml: 'Noto Serif Tamil', Telu: 'Noto Serif Telugu', Knda: 'Noto Serif Kannada', Mlym: 'Noto Serif Malayalam',
+  Beng: 'Noto Serif Bengali', Gujr: 'Noto Serif Gujarati', Guru: 'Noto Serif Gurmukhi', Orya: 'Noto Sans Oriya',
+  Sinh: 'Noto Serif Sinhala', Thai: 'Noto Serif Thai', Laoo: 'Noto Serif Lao', Tibt: 'Noto Serif Tibetan',
+  Hans: 'Noto Serif CJK SC', Hant: 'Noto Serif CJK TC', Jpan: 'Noto Serif CJK JP', Kore: 'Noto Serif CJK KR',
+  Armn: 'Noto Serif Armenian', Geor: 'Noto Serif Georgian',
 };
 const IPA_FONT = 'Doulos SIL';
 
-// The script (explicit subtag, else the language's) and whether the tag has the fonipa variant.
+// Step 3: the language's likely script from SIL langtags (generated: likely-script.ts), built on first use.
+let likely: Map<string, string> | undefined;
+function likelyScript(lang: string): string | undefined {
+  if (!likely) {
+    likely = new Map();
+    for (const [script, langs] of Object.entries(LIKELY_SCRIPT_DATA)) for (const l of langs.split(' ')) likely.set(l, script);
+  }
+  return likely.get(lang.toLowerCase());
+}
+
+// The script (explicit subtag, else the language's likely script) and whether the tag has the fonipa variant.
 function scriptOf(tag: string): { script?: string; ipa: boolean } {
   const parts = tag.split('-');
+  if (parts[0].toLowerCase() === 'x') return { ipa: false }; // private use: nothing is known
   let script: string | undefined;
   let ipa = false;
   for (let i = 1; i < parts.length; i++) {
     const p = parts[i];
     if (p.toLowerCase() === 'x') break;
-    if (!script && /^[A-Za-z]{4}$/.test(p)) script = p[0].toUpperCase() + p.slice(1).toLowerCase();
+    if (!script && /^[A-Za-z]{4}$/.test(p) && !/^Qa[a-b][a-x]$/i.test(p)) script = p[0].toUpperCase() + p.slice(1).toLowerCase();
     else if (p.toLowerCase() === 'fonipa') ipa = true;
   }
-  if (!script) script = LANG_SCRIPT[parts[0].toLowerCase()];
+  if (!script) script = likelyScript(parts[0]);
   return { script, ipa };
 }
 

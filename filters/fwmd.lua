@@ -175,33 +175,50 @@ local function valid_tag(tag)
   return #parts >= 1 and (first:lower() ~= 'x' or #parts >= 2)
 end
 
--- Step 4 of the resolution order: script defaults from a small built-in table.
--- A script is known from an explicit script subtag, or from the language when it is in LANG_SCRIPT.
+-- Step 4 of the resolution order: script defaults from a built-in table (spec L1, "Script defaults").
 local RTL_SCRIPTS = { Arab = 1, Hebr = 1, Syrc = 1, Thaa = 1, Nkoo = 1, Adlm = 1, Rohg = 1, Mand = 1, Samr = 1 }
-local LANG_SCRIPT = {
-  ar = 'Arab', fa = 'Arab', ur = 'Arab', ps = 'Arab', sd = 'Arab', ug = 'Arab', ckb = 'Arab',
-  he = 'Hebr', iw = 'Hebr', yi = 'Hebr', dv = 'Thaa', syr = 'Syrc', arc = 'Syrc',
-}
+-- An SIL font where one exists for the script; otherwise the Noto family (Noto Sans where there is no Noto Serif).
 local SCRIPT_FONT = {
-  Arab = 'Scheherazade New', Hebr = 'Ezra SIL', Ethi = 'Abyssinica SIL',
-  Deva = 'Annapurna SIL', Latn = 'Charis SIL', Cyrl = 'Charis SIL',
+  Latn = 'Charis SIL', Cyrl = 'Charis SIL', Grek = 'Gentium Plus',
+  Arab = 'Scheherazade New', Hebr = 'Ezra SIL', Ethi = 'Abyssinica SIL', Deva = 'Annapurna SIL',
+  Mymr = 'Padauk', Khmr = 'Mondulkiri',
+  Taml = 'Noto Serif Tamil', Telu = 'Noto Serif Telugu', Knda = 'Noto Serif Kannada', Mlym = 'Noto Serif Malayalam',
+  Beng = 'Noto Serif Bengali', Gujr = 'Noto Serif Gujarati', Guru = 'Noto Serif Gurmukhi', Orya = 'Noto Sans Oriya',
+  Sinh = 'Noto Serif Sinhala', Thai = 'Noto Serif Thai', Laoo = 'Noto Serif Lao', Tibt = 'Noto Serif Tibetan',
+  Hans = 'Noto Serif CJK SC', Hant = 'Noto Serif CJK TC', Jpan = 'Noto Serif CJK JP', Kore = 'Noto Serif CJK KR',
+  Armn = 'Noto Serif Armenian', Geor = 'Noto Serif Georgian',
 }
 local IPA_FONT = 'Doulos SIL'
+
+-- Step 3: the language's likely script from SIL langtags (generated: fwmd-likely-script.lua, next to this
+-- filter), turned into a lookup on first use.
+local likely
+local function likely_script(lang)
+  if not likely then
+    likely = {}
+    local dir = (PANDOC_SCRIPT_FILE or ''):match('^(.*)[/\\][^/\\]*$') or '.'
+    for script, langs in pairs(dofile(dir .. '/fwmd-likely-script.lua')) do
+      for l in langs:gmatch('%S+') do likely[l] = script end
+    end
+  end
+  return likely[lang:lower()]
+end
 
 -- Returns script (or nil) and whether the tag has the fonipa variant.
 local function script_of(tag)
   local parts = split(tag, '-')
+  if parts[1]:lower() == 'x' then return nil, false end -- private use: nothing is known
   local script, ipa = nil, false
   for i = 2, #parts do
     local p = parts[i]
     if p:lower() == 'x' then break end
-    if #p == 4 and p:match('^%a+$') and not script then
+    if #p == 4 and p:match('^%a+$') and not script and not p:match('^[Qq][Aa][AaBb][A-Xa-x]$') then
       script = p:sub(1, 1):upper() .. p:sub(2):lower()
     elseif p:lower() == 'fonipa' then
       ipa = true
     end
   end
-  if not script then script = LANG_SCRIPT[parts[1]:lower()] end
+  if not script then script = likely_script(parts[1]) end
   return script, ipa
 end
 
