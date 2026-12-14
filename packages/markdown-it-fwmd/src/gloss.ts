@@ -58,15 +58,34 @@ export function wordsOfLine(text: string): string[][] {
   return words;
 }
 
+// Where parseGloss reports problems (check mode). Lines are absolute 1-based file lines.
+export interface GlossDiag {
+  report(severity: 'error' | 'warning', code: string, line: number, message: string): void;
+  declared(tag: string, line: number): void; // fwmd.ws.undeclared test for a tier tag
+}
+
 // Returns null when the gloss is structurally invalid (rendered as <pre class="gloss-invalid">).
-export function parseGloss(text: string, defaults: { vernacular?: string; analysis?: string } = {}): Gloss | null {
+// fenceLine is the 1-based line of the opening fence; tier lines are fenceLine + 1 + index.
+// Reports each problem to diag in the same order as fwmd.lua.
+export function parseGloss(
+  text: string,
+  defaults: { vernacular?: string; analysis?: string } = {},
+  fenceLine = 0,
+  diag?: GlossDiag,
+): Gloss | null {
   const tiers: Tier[] = [];
   const seen = new Set<string>();
   let ok = true;
+  const err = (code: string, line: number, msg: string) => diag?.report('error', code, line, msg);
   text.split(/\r?\n/).forEach((raw, idx) => {
+    const lineno = fenceLine + idx + 1;
     if (!/\S/.test(raw)) return;
     const m = /^\\([A-Za-z]{2})(.*)$/.exec(raw);
-    if (!m) { ok = false; return; }
+    if (!m) {
+      err('fwmd.gloss.bad-line', lineno, 'a gloss line must start with a tier marker such as \\tx-seh');
+      ok = false;
+      return;
+    }
     const mk = m[1];
     let tag: string | null = null;
     let body: string | null = null;
@@ -76,31 +95,76 @@ export function parseGloss(text: string, defaults: { vernacular?: string; analys
       const b = /^\s+(.*)$/.exec(m[2]);
       if (b) body = b[1]; else if (m[2] === '') body = '';
     }
-    if (body === null || !KNOWN.has(mk)) { ok = false; return; }
-    const invalid = tag !== null && !validTag(tag);
-    const dflt = VERNACULAR.has(mk) ? defaults.vernacular : defaults.analysis;
-    const key = SINGLE.has(mk) ? mk : mk + '-' + (tag || dflt || '').toLowerCase();
-    if (seen.has(key)) ok = false;
+    if (body === null) {
+      err('fwmd.gloss.bad-line', lineno, 'malformed tier marker');
+      ok = false;
+      return;
+    }
+    if (!KNOWN.has(mk)) {
+      err('fwmd.gloss.unknown-tier', lineno, 'unknown tier marker \\' + mk);
+      ok = false;
+      return;
+    }
+    const kind = VERNACULAR.has(mk) ? 'vernacular' : 'analysis';
+    const dflt = defaults[kind];
+    let invalid = false;
+    if (tag !== null && !validTag(tag)) {
+      err('fwmd.lang.invalid-tag', lineno, 'not a BCP 47 tag: ' + tag);
+      invalid = true;
+    } else if (tag !== null) {
+      diag?.declared(tag, lineno);
+    } else if (!dflt) {
+      err('fwmd.gloss.missing-lang', lineno,
+        `tier \\${mk} has no language suffix and the front matter has no ${kind}:`);
+    }
+    const key = SINGLE.has(mk) ? mk : mk + '-' + (tag ?? dflt ?? '').toLowerCase();
+    if (seen.has(key)) {
+      err('fwmd.gloss.duplicate-tier', lineno, `tier \\${mk} appears twice`);
+      ok = false;
+    }
     seen.add(key);
-    tiers.push({ marker: mk, tag, invalid, text: body.replace(/\s+$/, ''), line: idx + 1 });
+    tiers.push({ marker: mk, tag, invalid, text: body.replace(/\s+$/, ''), line: lineno });
   });
   if (!ok) return null;
   const by: { [k: string]: Tier } = {};
   for (const t of tiers) if (SINGLE.has(t.marker)) by[t.marker] = t;
-  if (!by.tx) return null;
-  if (!by.mb !== !by.ge) return null;
+  if (!by.tx) {
+    err('fwmd.gloss.missing-tx', fenceLine, 'a gloss needs a \\tx tier');
+    return null;
+  }
+  if (!by.mb !== !by.ge) {
+    err('fwmd.gloss.missing-tier', (by.mb || by.ge).line, '\\mb and \\ge go together');
+    return null;
+  }
   const g: Gloss = { tiers, txwords: by.tx.text.split(/\s+/).filter(Boolean) };
-  if (by.ps && !by.mb) return null;
+  if (by.ps && !by.mb) {
+    err('fwmd.gloss.missing-tier', by.ps.line, '\\ps needs \\mb and \\ge: it aligns to the morphemes');
+    return null;
+  }
   if (by.mb) {
     g.mbwords = wordsOfLine(by.mb.text);
     g.gewords = wordsOfLine(by.ge.text);
     if (by.ps) g.pswords = wordsOfLine(by.ps.text);
-    if (g.mbwords.length !== g.txwords.length || g.gewords.length !== g.mbwords.length) return null;
-    for (let i = 0; i < g.mbwords.length; i++) {
-      if (g.mbwords[i].length !== g.gewords[i].length) return null;
-      if (g.pswords && g.pswords[i].length !== g.mbwords[i].length) return null;
+    const mismatch = (tier: Tier, name: string, words: string[][]): boolean => {
+      if (words.length !== g.mbwords!.length) {
+        err('fwmd.gloss.misaligned', tier.line, `${name} has ${words.length} words, \\mb has ${g.mbwords!.length}`);
+        return true;
+      }
+      for (let i = 0; i < words.length; i++) {
+        if (words[i].length !== g.mbwords![i].length) {
+          err('fwmd.gloss.misaligned', tier.line,
+            `word ${i + 1}: ${name} has ${words[i].length} morphemes, \\mb has ${g.mbwords![i].length}`);
+          return true;
+        }
+      }
+      return false;
+    };
+    if (g.mbwords.length !== g.txwords.length) {
+      err('fwmd.gloss.misaligned', by.mb.line, `\\mb has ${g.mbwords.length} words, \\tx has ${g.txwords.length}`);
+      return null;
     }
-    if (g.pswords && g.pswords.length !== g.mbwords.length) return null;
+    if (mismatch(by.ge, '\\ge', g.gewords)) return null;
+    if (g.pswords && mismatch(by.ps, '\\ps', g.pswords)) return null;
   }
   return g;
 }

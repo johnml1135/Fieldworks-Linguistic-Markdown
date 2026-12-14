@@ -8,66 +8,34 @@ type StateBlock = MarkdownIt.StateBlock;
 type StateCore = MarkdownIt.StateCore;
 type Token = MarkdownIt.Token;
 import { Gloss, Tier, parseGloss, validTag } from './gloss';
+import { WsProps, resolveWs, wsEntries } from './ws';
+export { resolveWritingSystem } from './ws';
+export type { ResolvedWs } from './ws';
 
-interface Ctx {
+export interface Ctx {
   vernacular?: string;
   analysis?: string;
-  ws: { [tag: string]: { font?: string; direction?: string } };
+  version?: string;
+  offset: number; // front matter lines before the body
+  ws: { [lowerTag: string]: WsProps };
 }
 
-// Step 4 of the resolution order: script defaults from a small built-in table.
-const RTL_SCRIPTS = new Set(['Arab', 'Hebr', 'Syrc', 'Thaa', 'Nkoo', 'Adlm', 'Rohg', 'Mand', 'Samr']);
-const LANG_SCRIPT: { [lang: string]: string } = {
-  ar: 'Arab', fa: 'Arab', ur: 'Arab', ps: 'Arab', sd: 'Arab', ug: 'Arab', ckb: 'Arab',
-  he: 'Hebr', iw: 'Hebr', yi: 'Hebr', dv: 'Thaa', syr: 'Syrc', arc: 'Syrc',
-};
-const SCRIPT_FONT: { [script: string]: string } = {
-  Arab: 'Scheherazade New', Hebr: 'Ezra SIL', Ethi: 'Abyssinica SIL',
-  Deva: 'Annapurna SIL', Latn: 'Charis SIL', Cyrl: 'Charis SIL',
-};
-const IPA_FONT = 'Doulos SIL';
-
-// The script (explicit subtag, else the language's) and whether the tag has the fonipa variant.
-function scriptOf(tag: string): { script?: string; ipa: boolean } {
-  const parts = tag.split('-');
-  let script: string | undefined;
-  let ipa = false;
-  for (let i = 1; i < parts.length; i++) {
-    const p = parts[i];
-    if (p.toLowerCase() === 'x') break;
-    if (!script && /^[A-Za-z]{4}$/.test(p)) script = p[0].toUpperCase() + p.slice(1).toLowerCase();
-    else if (p.toLowerCase() === 'fonipa') ipa = true;
-  }
-  if (!script) script = LANG_SCRIPT[parts[0].toLowerCase()];
-  return { script, ipa };
-}
-
-// Per property: front matter first, then the script defaults. dir is undefined when unknown.
-function resolveWs(ctx: Ctx, tag: string): { dir?: string; font?: string } {
-  const fm = ctx.ws[tag.toLowerCase()] || {};
-  const { script, ipa } = scriptOf(tag);
-  let dir = fm.direction === 'ltr' || fm.direction === 'rtl' ? fm.direction : undefined;
-  if (!dir) dir = script ? (RTL_SCRIPTS.has(script) ? 'rtl' : 'ltr') : ipa ? 'ltr' : undefined;
-  let font = fm.font;
-  if (!font) font = ipa ? IPA_FONT : script ? SCRIPT_FONT[script] : undefined;
-  return { dir, font };
+function resolveDirFont(ctx: Ctx, tag: string): { dir?: string; font?: string } {
+  const r = resolveWs(ctx.ws, tag);
+  return { dir: r.direction, font: r.font };
 }
 
 function str(v: string | Meta | undefined): string | undefined {
   return typeof v === 'string' && v !== '' ? v : undefined;
 }
 
-function readMeta(meta: Meta | null): Ctx {
-  const ctx: Ctx = { ws: {} };
+export function readMeta(meta: Meta | null, offset = 0): Ctx {
+  const ctx: Ctx = { ws: {}, offset };
   if (!meta) return ctx;
   ctx.vernacular = str(meta['vernacular']);
   ctx.analysis = str(meta['analysis']);
-  const ws = meta['writing-systems'];
-  if (ws && typeof ws === 'object') {
-    for (const [tag, p] of Object.entries(ws)) {
-      if (typeof p === 'object') ctx.ws[tag.toLowerCase()] = { font: str(p['font']), direction: str(p['direction']) };
-    }
-  }
+  ctx.version = str(meta['fwmd']);
+  ctx.ws = wsEntries(meta);
   return ctx;
 }
 
@@ -75,7 +43,7 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 function langAttrs(ctx: Ctx, tag: string | null | undefined): string {
   if (!tag) return '';
-  const { dir, font } = resolveWs(ctx, tag);
+  const { dir, font } = resolveDirFont(ctx, tag);
   let s = ` lang="${esc(tag)}"`;
   if (dir) s += ` dir="${dir}"`;
   if (font) s += ` style="font-family: '${esc(font)}'"`;
@@ -219,7 +187,7 @@ function resolveToken(ctx: Ctx, tok: Token): void {
   }
   if (!tag || !validTag(tag)) return;
   tok.attrSet('lang', tag);
-  const { dir, font } = resolveWs(ctx, tag);
+  const { dir, font } = resolveDirFont(ctx, tag);
   if (dir && tok.attrGet('dir') === null) tok.attrSet('dir', dir);
   if (font) {
     const prior = tok.attrGet('style');
@@ -244,7 +212,7 @@ interface Slot { gloss: Gloss | null; label?: string; letter?: string; member: b
 
 function fwmdCore(state: StateCore): void {
   const env = state.env as { fwmd?: Ctx };
-  const ctx = env.fwmd || { ws: {} };
+  const ctx = env.fwmd || { ws: {}, offset: 0 };
   const tokens = state.tokens;
   const numbers: { [id: string]: string } = {};
   const slots = new Map<Token, Slot>();
@@ -341,15 +309,23 @@ function fwmdCore(state: StateCore): void {
 }
 
 function frontMatterRule(state: StateCore): void {
-  const { meta, body } = splitFrontMatter(state.src);
-  if (!meta) { (state.env as any).fwmd = { ws: {} }; return; }
+  const { meta, body, lines } = splitFrontMatter(state.src);
+  if (!meta) { (state.env as any).fwmd = { ws: {}, offset: 0 }; return; }
   state.src = body;
-  (state.env as any).fwmd = readMeta(meta);
+  (state.env as any).fwmd = readMeta(meta, lines);
 }
 
-export default function fwmd(md: MarkdownIt): void {
+/** The FWMD syntax (attrs, spans, divs, front matter) without the rendering rule. check() uses this alone. */
+export function fwmdSyntax(md: MarkdownIt): void {
   md.use(attrs).use(bracketedSpans);
   md.block.ruler.before('fence', 'fwmd_div', divRule, { alt: ['paragraph', 'reference', 'blockquote', 'list'] });
   md.core.ruler.before('normalize', 'fwmd_front_matter', frontMatterRule);
+}
+
+export default function fwmd(md: MarkdownIt): void {
+  fwmdSyntax(md);
   md.core.ruler.after('curly_attributes', 'fwmd', fwmdCore);
 }
+
+export { check } from './check';
+export type { Diagnostic, CheckOptions } from './check';
