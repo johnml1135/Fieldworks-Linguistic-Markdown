@@ -6,7 +6,7 @@ import fwmd from './index';
 
 const file = process.argv[2];
 if (!file) {
-  process.stderr.write('usage: flmd-html file.md\n'.replace('flmd', 'fwmd'));
+  process.stderr.write('usage: fwmd-html file.md\n');
   process.exit(2);
 }
 const md = new MarkdownIt({ html: true }).use(fwmd);
