@@ -6,8 +6,7 @@
   "types": "dist/index.d.ts",
   "bin": { "fwmd-html": "dist/cli.js" },
   "scripts": { "build": "tsc" },
-  "license": "UNLICENSED",
-  "private": true,
+  "license": "MIT",
   "dependencies": {
     "markdown-it": "^14.1.0",
     "markdown-it-attrs": "^5.0.1",

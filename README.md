@@ -47,7 +47,7 @@ See example [(1)](#ex-palit).
 
 Draft 0.1, unreleased. Implemented: L0-L2 in both implementations, L3 links (render and GUID check). Sub-examples (`.example` groups) are normative and implemented. Not yet: **LDML and langtags.json resolution (steps 2 and 3 of ADR 0005)**, so only front matter and a small built-in script table (direction, font) resolve writing systems; FieldWorks back-mapping. LaTeX output (gb4e, fontspec) is generated but **not compiled** in the tests. `markdown-it-fwmd` renders only; the checker is `fwmd.lua`. mystmd cannot pass L1+ today (ADR 0002).
 
-Licence: not chosen. The package is `UNLICENSED` and `private` and the repo has no LICENSE until the owner decides.
+Licence: MIT, see `LICENSE`.
 
 ## Run the tests
 
