@@ -1,0 +1,111 @@
+# fixture x implementation. Values: pass, xfail (known gap, must fail), untested.
+# mystmd: xfail from the cmx-eval and myst-spike evidence (no bracketed spans, no div attributes,
+# no gloss fence); l0-plain is untested. Runs only when MYSTMD is set.
+l0-plain:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: untested
+l1-check-bad-tag:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l1-check-duplicate-lang:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l1-check-no-vernacular:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l1-check-undeclared-ws:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l1-div-lang-rtl:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l1-explicit-dir-wins:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l1-fm-font:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l1-resolution-front-matter-wins:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l1-rtl-script-default:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l1-span-lang:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l1-table-lang:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l1-v-a-defaults:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l2-check-duplicate-id:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l2-check-gloss-bad-line:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l2-check-gloss-misaligned:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l2-check-gloss-missing-lang:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l2-check-ref-unknown:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l2-gloss-basic:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l2-gloss-fm-font:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l2-gloss-multiword:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l2-gloss-no-morphemes:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l2-gloss-rtl:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l2-gloss-two-examples-ref:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l3-check-bad-guid:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l3-link-object-alias:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l3-link-path:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail

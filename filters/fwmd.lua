@@ -439,9 +439,9 @@ local gloss_counter = 0
 local gloss_numbers_set = false
 
 local function on_codeblock(el)
+  local line = pos_of(el) or 1
   el.attributes['data-pos'] = nil
   if not has_class(el, 'gloss') then return nil end
-  local line = pos_of(el) or 1
   gloss_counter = gloss_counter + 1
   local number = gloss_counter
   local g = parse_gloss(el.text, line)

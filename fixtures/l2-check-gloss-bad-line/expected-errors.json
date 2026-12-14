@@ -1,0 +1,12 @@
+[
+  {
+    "severity": "error",
+    "code": "fwmd.gloss.bad-line",
+    "line": 9
+  },
+  {
+    "severity": "error",
+    "code": "fwmd.gloss.unknown-tier",
+    "line": 10
+  }
+]
