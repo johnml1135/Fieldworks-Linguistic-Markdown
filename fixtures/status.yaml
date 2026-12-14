@@ -41,6 +41,8 @@ l1-explicit-dir-wins:
 l1-extension-attributes:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l1-fm-font:
   pandoc-fwmd: pass
@@ -259,4 +261,8 @@ l2-check-gloss-in-list-item:
   markdown-it-fwmd: pass
   check-pandoc-fwmd: pass
   check-markdown-it-fwmd: pass
+  mystmd: xfail
+l1-malformed-attributes:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
   mystmd: xfail

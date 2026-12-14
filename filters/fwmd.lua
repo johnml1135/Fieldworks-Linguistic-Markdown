@@ -451,10 +451,25 @@ local function tier_tag(t)
   return t.tag or ctx[FALLBACK[t.marker]]
 end
 
+-- Extension attributes on a gloss fence (anything but id, class and our own marks) are written as data-*.
+local function ext_attrs(el)
+  local keys = {}
+  for k in pairs(el.attributes) do
+    if not k:match('^fwmd%-') and k ~= 'data-pos' then keys[#keys + 1] = k end
+  end
+  table.sort(keys)
+  local s = ''
+  for _, k in ipairs(keys) do
+    local name = (k:match('^data%-') or k:match('^aria%-')) and k or ('data-' .. k)
+    s = s .. ' ' .. name .. '="' .. esc(el.attributes[k]) .. '"'
+  end
+  return s
+end
+
 -- kind is 'top' (a numbered example) or 'member' (a lettered member of an .example group).
-local function gloss_html(g, id, label, kind)
+local function gloss_html(g, id, label, kind, ext)
   local out = {}
-  local idattr = id and (' id="' .. esc(id) .. '"') or ''
+  local idattr = (id and (' id="' .. esc(id) .. '"') or '') .. (ext or '')
   if kind == 'member' then
     out[#out + 1] = '<div class="example-member"' .. idattr .. '>'
     out[#out + 1] = '<span class="example-letter">' .. label .. '.</span>'
@@ -612,15 +627,16 @@ end
 
 -- Pass 2 (rendering) of a gloss block marked by pass 1.
 local function on_codeblock(el)
+  if not has_class(el, 'gloss') then el.attributes['data-pos'] = nil; return nil end
+  local ext = ext_attrs(el)
   el.attributes['data-pos'] = nil
-  if not has_class(el, 'gloss') then return nil end
   local label = el.attributes['fwmd-label']
   local member = el.attributes['fwmd-member'] ~= nil
   local letter_ = el.attributes['fwmd-letter']
   local g = label and parse_gloss(el.text, 1) or nil
   if not g then
     return pandoc.RawBlock('html', '<pre class="gloss-invalid"' ..
-      (el.identifier ~= '' and (' id="' .. esc(el.identifier) .. '"') or '') .. '><code>' ..
+      (el.identifier ~= '' and (' id="' .. esc(el.identifier) .. '"') or '') .. ext .. '><code>' ..
       esc(el.text) .. '</code></pre>')
   end
   local id = el.identifier ~= '' and el.identifier or nil
@@ -629,7 +645,7 @@ local function on_codeblock(el)
     uses_gb4e = true
     return pandoc.RawBlock('latex', gloss_latex(g, id, kind))
   elseif FORMAT:match('html') or FORMAT:match('epub') then
-    return pandoc.RawBlock('html', gloss_html(g, id, member and letter_ or label, kind))
+    return pandoc.RawBlock('html', gloss_html(g, id, member and letter_ or label, kind, ext))
   else
     local lines = {}
     for _, t in ipairs(g.tiers) do lines[#lines + 1] = { pandoc.Str(t.text) } end

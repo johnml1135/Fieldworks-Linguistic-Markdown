@@ -61,9 +61,9 @@ function tierTag(ctx: Ctx, t: Tier): string | undefined {
 }
 
 // kind 'top' is a numbered example (label "1"); 'member' is a lettered member of an .example group (label "a").
-function glossHtml(ctx: Ctx, g: Gloss, id: string | null, label: string, kind: 'top' | 'member'): string {
+function glossHtml(ctx: Ctx, g: Gloss, id: string | null, label: string, kind: 'top' | 'member', ext = ''): string {
   const out: string[] = [];
-  const idAttr = id ? ` id="${esc(id)}"` : '';
+  const idAttr = (id ? ` id="${esc(id)}"` : '') + ext;
   if (kind === 'member') {
     out.push(`<div class="example-member"${idAttr}>`);
     out.push(`<span class="example-letter">${label}.</span>`);
@@ -195,6 +195,16 @@ function resolveToken(ctx: Ctx, tok: Token): void {
   }
 }
 
+// Extension attributes of a gloss fence (all but id and class) as data-* HTML attributes, sorted by name.
+function extAttrs(t: Token): string {
+  return (t.attrs || [])
+    .filter((a) => a[0] !== 'id' && a[0] !== 'class')
+    .map((a): [string, string] => [a[0].startsWith('data-') || a[0].startsWith('aria-') ? a[0] : 'data-' + a[0], a[1]])
+    .sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0))
+    .map(([k, v]) => ` ${k}="${esc(v)}"`)
+    .join('');
+}
+
 const hasClass = (t: Token, c: string) => (t.attrGet('class') || '').split(/\s+/).includes(c);
 const isGloss = (t: Token) => t.type === 'fence' && hasClass(t, 'gloss');
 
@@ -267,13 +277,14 @@ function fwmdCore(state: StateCore): void {
     const slot = slots.get(t);
     if (slot) {
       const id = t.attrGet('id');
+      const ext = extAttrs(t);
       t.type = 'html_block';
       t.tag = '';
       t.attrs = null;
       t.info = '';
       t.content = slot.gloss
-        ? glossHtml(ctx, slot.gloss, id, slot.member ? slot.letter! : slot.label!, slot.member ? 'member' : 'top') + '\n'
-        : `<pre class="gloss-invalid"${id ? ` id="${esc(id)}"` : ''}><code>${esc(bodyOf(t))}</code></pre>\n`;
+        ? glossHtml(ctx, slot.gloss, id, slot.member ? slot.letter! : slot.label!, slot.member ? 'member' : 'top', ext) + '\n'
+        : `<pre class="gloss-invalid"${id ? ` id="${esc(id)}"` : ''}${ext}><code>${esc(bodyOf(t))}</code></pre>\n`;
       continue;
     }
     if (t.type === 'div_open') {
@@ -315,16 +326,39 @@ function frontMatterRule(state: StateCore): void {
   (state.env as any).fwmd = readMeta(meta, lines);
 }
 
+// Pandoc reads `]{...}` and `){...}` as attributes only when the body is well formed: tokens of
+// `#id`, `.class` or `key=value` (value non-empty, bare or quoted). Otherwise the text stays literal.
+// markdown-it-attrs is more lenient (bare keys, empty values), so a malformed block is hidden from it
+// by swapping its `{` for a private-use character of the same length, which is swapped back afterwards.
+const HIDDEN = '\uE000';
+const ATTR_TOKEN = /^(?:#[^\s}]+|\.[^\s}]+|[^\s=}"']+=(?:"[^"]*"|[^\s"'=}]+))$/;
+function validAttrBody(body: string): boolean {
+  const parts = body.match(/(?:[^\s"]|"[^"]*")+/g);
+  return !!parts && parts.every((p) => ATTR_TOKEN.test(p));
+}
+function hideMalformedAttrs(state: StateCore): void {
+  state.src = state.src.replace(/([\])])\{([^}\n]*)\}/g, (m, c, body) => (validAttrBody(body) ? m : c + HIDDEN + body + '}'));
+}
+function restoreHidden(state: StateCore): void {
+  const fix = (t: Token) => {
+    if (t.content.includes(HIDDEN)) t.content = t.content.split(HIDDEN).join('{');
+    t.children?.forEach(fix);
+  };
+  state.tokens.forEach(fix);
+}
+
 /** The FWMD syntax (attrs, spans, divs, front matter) without the rendering rule. check() uses this alone. */
 export function fwmdSyntax(md: MarkdownIt): void {
   md.use(attrs).use(bracketedSpans);
   md.block.ruler.before('fence', 'fwmd_div', divRule, { alt: ['paragraph', 'reference', 'blockquote', 'list'] });
   md.core.ruler.before('normalize', 'fwmd_front_matter', frontMatterRule);
+  md.core.ruler.before('block', 'fwmd_hide_malformed', hideMalformedAttrs);
+  md.core.ruler.after('curly_attributes', 'fwmd_restore', restoreHidden);
 }
 
 export default function fwmd(md: MarkdownIt): void {
   fwmdSyntax(md);
-  md.core.ruler.after('curly_attributes', 'fwmd', fwmdCore);
+  md.core.ruler.after('fwmd_restore', 'fwmd', fwmdCore);
 }
 
 export { check } from './check';
