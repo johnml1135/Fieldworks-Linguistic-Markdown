@@ -1,7 +1,8 @@
 // Gloss fence parsing and HTML rendering. Mirrors filters/fwmd.lua.
 export interface Tier {
   marker: string;
-  tag: string | null;
+  tag: string | null; // as written; null when the line has no suffix
+  invalid: boolean; // the written tag is not BCP 47: render with no lang
   text: string;
   line: number;
 }
@@ -10,10 +11,11 @@ export interface Gloss {
   txwords: string[];
   mbwords?: string[][];
   gewords?: string[][];
+  pswords?: string[];
 }
 
-const KNOWN = new Set(['tx', 'mb', 'ge', 'ft', 'lt', 'nt']);
-const SINGLE = new Set(['tx', 'mb', 'ge']);
+const KNOWN = new Set(['tx', 'mb', 'ge', 'ps', 'ft', 'lt', 'nt']);
+const SINGLE = new Set(['tx', 'mb', 'ge', 'ps']);
 const isSep = (c: string) => c === '-' || c === '=';
 
 export function validTag(tag: string): boolean {
@@ -67,18 +69,18 @@ export function parseGloss(text: string): Gloss | null {
     const mk = m[1];
     let tag: string | null = null;
     let body: string | null = null;
-    const t = /^-([A-Za-z0-9-]*)\s+(.*)$/.exec(m[2]);
+    const t = /^-(\S*)\s+(.*)$/.exec(m[2]);
     if (t) { tag = t[1]; body = t[2]; }
     else {
       const b = /^\s+(.*)$/.exec(m[2]);
       if (b) body = b[1]; else if (m[2] === '') body = '';
     }
     if (body === null || !KNOWN.has(mk)) { ok = false; return; }
-    if (tag !== null && !validTag(tag)) tag = null;
-    const key = SINGLE.has(mk) ? mk : mk + '-' + (tag || '');
+    const invalid = tag !== null && !validTag(tag);
+    const key = SINGLE.has(mk) ? mk : mk + '-' + (tag || '').toLowerCase();
     if (seen.has(key)) ok = false;
     seen.add(key);
-    tiers.push({ marker: mk, tag, text: body.replace(/\s+$/, ''), line: idx + 1 });
+    tiers.push({ marker: mk, tag, invalid, text: body.replace(/\s+$/, ''), line: idx + 1 });
   });
   if (!ok) return null;
   const by: { [k: string]: Tier } = {};
@@ -86,6 +88,10 @@ export function parseGloss(text: string): Gloss | null {
   if (!by.tx) return null;
   if (!by.mb !== !by.ge) return null;
   const g: Gloss = { tiers, txwords: by.tx.text.split(/\s+/).filter(Boolean) };
+  if (by.ps) {
+    g.pswords = by.ps.text.split(/\s+/).filter(Boolean);
+    if (g.pswords.length !== g.txwords.length) return null;
+  }
   if (by.mb) {
     g.mbwords = wordsOfLine(by.mb.text);
     g.gewords = wordsOfLine(by.ge.text);

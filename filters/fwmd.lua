@@ -15,6 +15,7 @@ local stringify = pandoc.utils.stringify
 
 local diagnostics = {}
 local check_mode = false
+local quiet = false -- true in the render pass, so each problem is reported once
 
 local function json_str(s)
   s = tostring(s):gsub('[%c"\\]', function(c)
@@ -25,6 +26,7 @@ local function json_str(s)
 end
 
 local function report(severity, code, line, message)
+  if quiet then return end
   diagnostics[#diagnostics + 1] = { seq = #diagnostics, severity = severity, code = code, line = line or 1, message = message }
 end
 
@@ -57,7 +59,7 @@ local function read_meta(meta)
   if wsm and type(wsm) == 'table' then
     for tag, props in pairs(wsm) do
       ctx.ws_declared = true
-      ctx.ws[tag] = {
+      ctx.ws[tag:lower()] = {
         name = meta_str(props.name),
         font = meta_str(props.font),
         keyboard = meta_str(props.keyboard),
@@ -94,30 +96,52 @@ local function valid_tag(tag)
   return #parts >= 1 and (first:lower() ~= 'x' or #parts >= 2)
 end
 
+-- Step 4 of the resolution order: script defaults from a small built-in table.
+-- A script is known from an explicit script subtag, or from the language when it is in LANG_SCRIPT.
 local RTL_SCRIPTS = { Arab = 1, Hebr = 1, Syrc = 1, Thaa = 1, Nkoo = 1, Adlm = 1, Rohg = 1, Mand = 1, Samr = 1 }
-local RTL_LANGS = { ar = 1, he = 1, iw = 1, fa = 1, ur = 1, ps = 1, sd = 1, yi = 1, dv = 1, ug = 1, ckb = 1, syr = 1, arc = 1 }
+local LANG_SCRIPT = {
+  ar = 'Arab', fa = 'Arab', ur = 'Arab', ps = 'Arab', sd = 'Arab', ug = 'Arab', ckb = 'Arab',
+  he = 'Hebr', iw = 'Hebr', yi = 'Hebr', dv = 'Thaa', syr = 'Syrc', arc = 'Syrc',
+}
+local SCRIPT_FONT = {
+  Arab = 'Scheherazade New', Hebr = 'Ezra SIL', Ethi = 'Abyssinica SIL',
+  Deva = 'Annapurna SIL', Latn = 'Charis SIL', Cyrl = 'Charis SIL',
+}
+local IPA_FONT = 'Doulos SIL'
 
--- Step 4 of the resolution order: direction from the script (explicit, or the language's default).
-local function script_direction(tag)
+-- Returns script (or nil) and whether the tag has the fonipa variant.
+local function script_of(tag)
   local parts = split(tag, '-')
+  local script, ipa = nil, false
   for i = 2, #parts do
-    if parts[i] == 'x' then break end
-    if #parts[i] == 4 and parts[i]:match('^%a+$') then
-      local s = parts[i]:sub(1, 1):upper() .. parts[i]:sub(2):lower()
-      return RTL_SCRIPTS[s] and 'rtl' or nil
+    local p = parts[i]
+    if p:lower() == 'x' then break end
+    if #p == 4 and p:match('^%a+$') and not script then
+      script = p:sub(1, 1):upper() .. p:sub(2):lower()
+    elseif p:lower() == 'fonipa' then
+      ipa = true
     end
   end
-  if RTL_LANGS[parts[1]:lower()] then return 'rtl' end
-  return nil
+  if not script then script = LANG_SCRIPT[parts[1]:lower()] end
+  return script, ipa
 end
 
--- Returns direction (to emit, or nil) and font (or nil) for a tag.
+-- Returns direction (ltr, rtl or nil when unknown) and font (or nil) for a tag.
+-- Per property: front matter first, then the script defaults (step 4).
 local function resolve_ws(tag)
-  local fm = ctx.ws[tag] or {}
+  local fm = ctx.ws[tag:lower()] or {}
+  local script, ipa = script_of(tag)
   local dir = fm.direction
-  if dir ~= 'ltr' and dir ~= 'rtl' then dir = nil end
-  if not dir then dir = script_direction(tag) end -- emits only rtl
-  return dir, fm.font
+  if dir ~= 'ltr' and dir ~= 'rtl' then
+    dir = nil
+    if script then dir = RTL_SCRIPTS[script] and 'rtl' or 'ltr'
+    elseif ipa then dir = 'ltr' end
+  end
+  local font = fm.font
+  if not font then
+    if ipa then font = IPA_FONT elseif script then font = SCRIPT_FONT[script] end
+  end
+  return dir, font
 end
 
 local function esc(s)
@@ -147,6 +171,15 @@ local function drop_class(el, c)
   local out = {}
   for _, k in ipairs(el.classes) do if k ~= c then out[#out + 1] = k end end
   el.classes = out
+end
+
+local function lc_eq(a, b) return a ~= nil and b ~= nil and a:lower() == b:lower() end
+
+-- fwmd.ws.undeclared: a tag that is neither listed under writing-systems nor the vernacular or analysis.
+local function check_declared(tag, line)
+  if ctx.ws_declared and not ctx.ws[tag:lower()] and not lc_eq(tag, ctx.vernacular) and not lc_eq(tag, ctx.analysis) then
+    report('warning', 'fwmd.ws.undeclared', line, 'writing system ' .. tag .. ' is not in writing-systems')
+  end
 end
 
 -- Resolve .v/.a/lang/dir/font on a Span or Div. Returns the language tag or nil.
@@ -180,9 +213,7 @@ local function resolve_element(el, line)
     report('error', 'fwmd.lang.invalid-tag', line, 'not a BCP 47 tag: ' .. tag)
     return nil
   end
-  if ctx.ws_declared and not ctx.ws[tag] and tag ~= ctx.vernacular and tag ~= ctx.analysis then
-    report('warning', 'fwmd.ws.undeclared', line, 'writing system ' .. tag .. ' is not in writing-systems')
-  end
+  check_declared(tag, line)
   el.attributes.lang = tag
   local dir, font = resolve_ws(tag)
   if dir and not el.attributes.dir then el.attributes.dir = dir end
@@ -201,10 +232,15 @@ local function is_latex()
   return FORMAT:match('latex') or FORMAT:match('beamer')
 end
 
+local uses_gb4e = false
+local latex_fonts = {} -- lower-case tag -> font, for the tags that got a switch
+
 local function latex_switch_needed(tag)
   if not tag or not is_latex() then return false end
   local _, font = resolve_ws(tag)
-  return font ~= nil or not BABEL[split(tag, '-')[1]:lower()]
+  local needed = font ~= nil or not BABEL[split(tag, '-')[1]:lower()]
+  if needed then latex_fonts[tag:lower()] = font or false end
+  return needed
 end
 
 local function on_span(el)
@@ -212,7 +248,7 @@ local function on_span(el)
   local line = pos_of(el) or 1
   local tag = resolve_element(el, line)
   if latex_switch_needed(tag) then
-    local out = { pandoc.RawInline('latex', '{\\fwmdswitch{' .. tag .. '}') }
+    local out = { pandoc.RawInline('latex', '{\\fwmdswitch{' .. tag:lower() .. '}') }
     for _, i in ipairs(el.content) do out[#out + 1] = i end
     out[#out + 1] = pandoc.RawInline('latex', '}')
     return out
@@ -220,14 +256,32 @@ local function on_span(el)
   return el
 end
 
-local gloss_div_handler -- set below
 
 local function on_div(el)
   if el.attributes.wrapper then return el.content end
   local line = pos_of(el) or 1
+  local num = el.attributes['fwmd-num']
+  el.attributes['fwmd-num'] = nil
+  if num then
+    local id = el.identifier ~= '' and el.identifier or nil
+    if is_latex() then
+      uses_gb4e = true
+      local out = { pandoc.RawBlock('latex', '\\begin{exe}\\ex' .. (id and ('\\label{' .. id .. '}') or '') .. '\\begin{xlist}') }
+      for _, b in ipairs(el.content) do out[#out + 1] = b end
+      out[#out + 1] = pandoc.RawBlock('latex', '\\end{xlist}\\end{exe}')
+      return out
+    end
+    local head
+    if FORMAT:match('html') or FORMAT:match('epub') then
+      head = pandoc.RawBlock('html', '<span class="example-number">(' .. num .. ')</span>')
+    else
+      head = pandoc.Para({ pandoc.Str('(' .. num .. ')') })
+    end
+    table.insert(el.content, 1, head)
+  end
   local tag = resolve_element(el, line)
   if latex_switch_needed(tag) then
-    local out = { pandoc.RawBlock('latex', '\\begingroup\\fwmdswitch{' .. tag .. '}') }
+    local out = { pandoc.RawBlock('latex', '\\begingroup\\fwmdswitch{' .. tag:lower() .. '}') }
     for _, b in ipairs(el.content) do out[#out + 1] = b end
     out[#out + 1] = pandoc.RawBlock('latex', '\\endgroup')
     return out
@@ -239,8 +293,10 @@ end
 -- Gloss fences
 ---------------------------------------------------------------------------
 
-local KNOWN = { tx = true, mb = true, ge = true, ft = true, lt = true, nt = true }
-local SINGLE = { tx = true, mb = true, ge = true }
+local FALLBACK = { tx = 'vernacular', mb = 'vernacular', ge = 'analysis', ps = 'analysis', ft = 'analysis', lt = 'analysis', nt = 'analysis' }
+
+local KNOWN = { tx = true, mb = true, ge = true, ps = true, ft = true, lt = true, nt = true }
+local SINGLE = { tx = true, mb = true, ge = true, ps = true }
 
 -- tokens -> words -> morphemes. A token joins its neighbour when it ends with
 -- "-" or "=" or the neighbour starts with one. Inside a token, "-" and "=" separate morphemes.
@@ -282,6 +338,7 @@ local function words_of_line(text)
 end
 
 -- Parse the fence body. Returns gloss table (or nil when structurally invalid) and records diagnostics.
+-- A tier has marker, tag (nil when absent), invalid (the written tag is not BCP 47), text and line.
 local function parse_gloss(text, fence_line)
   local tiers, ok = {}, true
   local seen = {}
@@ -294,7 +351,7 @@ local function parse_gloss(text, fence_line)
         report('error', 'fwmd.gloss.bad-line', lineno, 'a gloss line must start with a tier marker such as \\tx-seh')
         ok = false
       else
-        local tag, body = rest:match('^%-([%w%-]*)%s+(.*)$')
+        local tag, body = rest:match('^%-([^%s]*)%s+(.*)$')
         if not tag then
           local b = rest:match('^%s+(.*)$')
           if b then body = b elseif rest == '' then body = '' end
@@ -306,19 +363,26 @@ local function parse_gloss(text, fence_line)
           report('error', 'fwmd.gloss.unknown-tier', lineno, 'unknown tier marker \\' .. mk)
           ok = false
         else
-          if not tag then
-            report('error', 'fwmd.gloss.missing-lang', lineno, 'tier \\' .. mk .. ' has no BCP 47 suffix')
-          elseif not valid_tag(tag) then
+          local invalid = false
+          if tag and not valid_tag(tag) then
             report('error', 'fwmd.lang.invalid-tag', lineno, 'not a BCP 47 tag: ' .. tag)
-            tag = nil
+            invalid = true
+          elseif tag then
+            check_declared(tag, lineno)
+          else
+            local def = ctx[FALLBACK[mk]]
+            if not def then
+              report('error', 'fwmd.gloss.missing-lang', lineno,
+                'tier \\' .. mk .. ' has no language suffix and the front matter has no ' .. FALLBACK[mk] .. ':')
+            end
           end
-          local key = SINGLE[mk] and mk or (mk .. '-' .. (tag or ''))
+          local key = SINGLE[mk] and mk or (mk .. '-' .. ((tag or ''):lower()))
           if seen[key] then
             report('error', 'fwmd.gloss.duplicate-tier', lineno, 'tier \\' .. mk .. ' appears twice')
             ok = false
           end
           seen[key] = true
-          tiers[#tiers + 1] = { marker = mk, tag = tag, text = body:gsub('%s+$', ''), line = lineno }
+          tiers[#tiers + 1] = { marker = mk, tag = tag, invalid = invalid, text = body:gsub('%s+$', ''), line = lineno }
         end
       end
     end
@@ -336,6 +400,15 @@ local function parse_gloss(text, fence_line)
   end
   local g = { tiers = tiers, txwords = {}, by = by }
   for w in by.tx.text:gmatch('%S+') do g.txwords[#g.txwords + 1] = w end
+  if by.ps then
+    g.pswords = {}
+    for w in by.ps.text:gmatch('%S+') do g.pswords[#g.pswords + 1] = w end
+    if #g.pswords ~= #g.txwords then
+      report('error', 'fwmd.gloss.misaligned', by.ps.line,
+        '\\ps has ' .. #g.pswords .. ' words, \\tx has ' .. #g.txwords)
+      return nil
+    end
+  end
   if by.mb then
     g.mbwords = words_of_line(by.mb.text)
     g.gewords = words_of_line(by.ge.text)
@@ -360,16 +433,24 @@ local function parse_gloss(text, fence_line)
   return g
 end
 
-local FALLBACK = { tx = 'vernacular', mb = 'vernacular', ge = 'analysis', ft = 'analysis', lt = 'analysis', nt = 'analysis' }
 
+-- The tag a tier is rendered in: its own, else the default for its type; none when the tag is invalid.
 local function tier_tag(t)
+  if t.invalid then return nil end
   return t.tag or ctx[FALLBACK[t.marker]]
 end
 
-local function gloss_html(g, id, number)
+-- kind is 'top' (a numbered example) or 'member' (a lettered member of an .example group).
+local function gloss_html(g, id, label, kind)
   local out = {}
-  out[#out + 1] = '<div class="example"' .. (id and (' id="' .. esc(id) .. '"') or '') .. '>'
-  out[#out + 1] = '<span class="example-number">(' .. number .. ')</span>'
+  local idattr = id and (' id="' .. esc(id) .. '"') or ''
+  if kind == 'member' then
+    out[#out + 1] = '<div class="example-member"' .. idattr .. '>'
+    out[#out + 1] = '<span class="example-letter">' .. label .. '.</span>'
+  else
+    out[#out + 1] = '<div class="example"' .. idattr .. '>'
+    out[#out + 1] = '<span class="example-number">(' .. label .. ')</span>'
+  end
   out[#out + 1] = '<table class="gloss">'
   local ncols = 0
   if g.mbwords then
@@ -380,8 +461,9 @@ local function gloss_html(g, id, number)
   for _, t in ipairs(g.tiers) do
     local a = html_lang_attrs(tier_tag(t))
     local row = '<tr class="' .. t.marker .. '">'
-    if t.marker == 'tx' then
-      for i, w in ipairs(g.txwords) do
+    if t.marker == 'tx' or t.marker == 'ps' then
+      local words = t.marker == 'tx' and g.txwords or g.pswords
+      for i, w in ipairs(words) do
         local span = g.mbwords and math.max(#g.mbwords[i], 1) or 1
         row = row .. '<td' .. (span > 1 and (' colspan="' .. span .. '"') or '') .. a .. '>' .. esc(w) .. '</td>'
       end
@@ -399,12 +481,14 @@ local function gloss_html(g, id, number)
 end
 
 local function latex_lang(tag, s)
-  if tag and latex_switch_needed(tag) then return '{\\fwmdswitch{' .. tag .. '}' .. s .. '}' end
+  if tag and latex_switch_needed(tag) then return '{\\fwmdswitch{' .. tag:lower() .. '}' .. s .. '}' end
   return s
 end
 
-local function gloss_latex(g, id, _)
-  local o = { '\\begin{exe}', '\\ex' .. (id and ('\\label{' .. id .. '}') or '') }
+local function gloss_latex(g, id, kind)
+  local lab = id and ('\\label{' .. id .. '}') or ''
+  local o = {}
+  if kind == 'member' then o[#o + 1] = '\\ex' .. lab else o[#o + 1] = '\\begin{exe}'; o[#o + 1] = '\\ex' .. lab end
   local function join(words, tag)
     local t = {}
     for _, w in ipairs(words) do for _, m in ipairs(w) do t[#t + 1] = latex_lang(tag, m) end end
@@ -413,15 +497,15 @@ local function gloss_latex(g, id, _)
   local gll_done = false
   for _, t in ipairs(g.tiers) do
     local tag = tier_tag(t)
-    if t.marker == 'tx' and g.mbwords then
+    if t.marker == 'tx' then
       o[#o + 1] = latex_lang(tag, t.text) .. '\\\\'
-    elseif t.marker == 'tx' then
-      o[#o + 1] = latex_lang(tag, t.text) .. '\\\\'
+    elseif t.marker == 'ps' then
+      o[#o + 1] = '\\\\ ' .. latex_lang(tag, t.text)
     elseif t.marker == 'mb' then
       o[#o + 1] = '\\gll ' .. join(g.mbwords, tag) .. '\\\\'
       gll_done = true
     elseif t.marker == 'ge' then
-      o[#o + 1] = join(g.gewords, tier_tag(t)) .. '\\\\'
+      o[#o + 1] = join(g.gewords, tag) .. '\\\\'
     elseif t.marker == 'ft' then
       o[#o + 1] = (gll_done and '\\trans ' or '') .. latex_lang(tag, t.text)
     elseif t.marker == 'lt' then
@@ -430,37 +514,116 @@ local function gloss_latex(g, id, _)
       o[#o + 1] = '\\\\ \\textit{' .. latex_lang(tag, t.text) .. '}'
     end
   end
-  o[#o + 1] = '\\end{exe}'
+  if kind ~= 'member' then o[#o + 1] = '\\end{exe}' end
   return table.concat(o, '\n')
 end
 
-local gloss_numbers = {} -- id -> number
+local gloss_numbers = {} -- id -> label ("2" for an example, "2b" for a member)
 local gloss_counter = 0
-local gloss_numbers_set = false
+local seen_ids = {}
 
+local function letter(i) -- 1 -> a, 26 -> z, 27 -> aa
+  local s = ''
+  while i > 0 do
+    local r = (i - 1) % 26
+    s = string.char(97 + r) .. s
+    i = (i - r - 1) // 26
+  end
+  return s
+end
+
+local function register_id(id, label, line)
+  if id == '' then return end
+  if seen_ids[id] then
+    report('error', 'fwmd.gloss.duplicate-id', line, 'duplicate id ' .. id)
+  end
+  seen_ids[id] = true
+  if label then gloss_numbers[id] = label end
+end
+
+-- Pass 1 (numbering). Parses every gloss once, reports its problems, and marks each block:
+-- fwmd-label on a valid gloss (the number it takes), fwmd-bad on an invalid one (no number),
+-- fwmd-member on a member of an .example group, fwmd-num on a group that has a number.
+local function number_div(d)
+  if not has_class(d, 'example') then return nil end
+  local line = pos_of(d) or 1
+  local members = {}
+  for i, b in ipairs(d.content) do
+    if b.t == 'CodeBlock' and has_class(b, 'gloss') then
+      members[#members + 1] = { idx = i, g = parse_gloss(b.text, pos_of(b) or 1) }
+    end
+  end
+  if #members == 0 then
+    report('error', 'fwmd.example.empty', line, 'an .example group has no gloss block')
+    return nil
+  end
+  local nvalid = 0
+  for _, m in ipairs(members) do if m.g then nvalid = nvalid + 1 end end
+  local num
+  if nvalid > 0 then
+    gloss_counter = gloss_counter + 1
+    num = gloss_counter
+    d.attributes['fwmd-num'] = tostring(num)
+  end
+  register_id(d.identifier, num and tostring(num) or nil, line)
+  local k = 0
+  for _, m in ipairs(members) do
+    local b = d.content[m.idx]
+    b.attributes['fwmd-member'] = '1'
+    if m.g then
+      k = k + 1
+      b.attributes['fwmd-letter'] = letter(k)
+      b.attributes['fwmd-label'] = tostring(num) .. letter(k)
+      register_id(b.identifier, b.attributes['fwmd-label'], pos_of(b) or 1)
+    else
+      b.attributes['fwmd-bad'] = '1'
+      register_id(b.identifier, nil, pos_of(b) or 1)
+    end
+    d.content[m.idx] = b
+  end
+  return d
+end
+
+local function number_codeblock(cb)
+  if not has_class(cb, 'gloss') or cb.attributes['fwmd-member'] then return nil end
+  local line = pos_of(cb) or 1
+  local g = parse_gloss(cb.text, line)
+  if g then
+    gloss_counter = gloss_counter + 1
+    cb.attributes['fwmd-label'] = tostring(gloss_counter)
+    register_id(cb.identifier, tostring(gloss_counter), line)
+  else
+    cb.attributes['fwmd-bad'] = '1'
+    register_id(cb.identifier, nil, line)
+  end
+  return cb
+end
+
+-- Pass 2 (rendering) of a gloss block marked by pass 1.
 local function on_codeblock(el)
-  local line = pos_of(el) or 1
   el.attributes['data-pos'] = nil
   if not has_class(el, 'gloss') then return nil end
-  gloss_counter = gloss_counter + 1
-  local number = gloss_counter
-  local g = parse_gloss(el.text, line)
+  local label = el.attributes['fwmd-label']
+  local member = el.attributes['fwmd-member'] ~= nil
+  local letter_ = el.attributes['fwmd-letter']
+  local g = label and parse_gloss(el.text, 1) or nil
   if not g then
-    local cls = 'gloss-invalid'
-    return pandoc.RawBlock('html', '<pre class="' .. cls .. '"' ..
+    return pandoc.RawBlock('html', '<pre class="gloss-invalid"' ..
       (el.identifier ~= '' and (' id="' .. esc(el.identifier) .. '"') or '') .. '><code>' ..
       esc(el.text) .. '</code></pre>')
   end
   local id = el.identifier ~= '' and el.identifier or nil
+  local kind = member and 'member' or 'top'
   if is_latex() then
-    return pandoc.RawBlock('latex', gloss_latex(g, id, number))
+    uses_gb4e = true
+    return pandoc.RawBlock('latex', gloss_latex(g, id, kind))
   elseif FORMAT:match('html') or FORMAT:match('epub') then
-    return pandoc.RawBlock('html', gloss_html(g, id, number))
+    return pandoc.RawBlock('html', gloss_html(g, id, member and letter_ or label, kind))
   else
     local lines = {}
     for _, t in ipairs(g.tiers) do lines[#lines + 1] = { pandoc.Str(t.text) } end
-    return pandoc.Div({ pandoc.Para({ pandoc.Str('(' .. number .. ')') }), pandoc.LineBlock(lines) },
-      pandoc.Attr(id or '', { 'example' }))
+    return pandoc.Div({ pandoc.Para({ pandoc.Str('(' .. label .. ')') }), pandoc.LineBlock(lines) },
+      pandoc.Attr(id or '', { member and 'example-member' or 'example' }))
   end
 end
 
@@ -475,7 +638,7 @@ local function on_link(el, line)
     return el
   end
   local text = stringify(el.content)
-  if text:match('^%(%d+%)$') then
+  if text:match('^%(%d+%l*%)$') then
     report('error', 'fwmd.ref.unknown', line, 'no gloss example has id ' .. id)
   end
   return nil
@@ -497,14 +660,22 @@ end
 -- Entry point
 ---------------------------------------------------------------------------
 
+-- Packages the generated LaTeX needs. gb4e is for the examples, fontspec for the font switches;
+-- both need xelatex or lualatex. The output is not compiled by the test suite (see spec, L2-9).
 local function latex_header()
-  local lines = { '\\providecommand{\\fwmdswitch}[1]{\\ifcsname fwmdfont@#1\\endcsname\\csname fwmdfont@#1\\endcsname\\fi}' }
+  local lines = {}
+  if uses_gb4e then lines[#lines + 1] = '\\usepackage{gb4e}' end
   local tags = {}
-  for tag, p in pairs(ctx.ws) do if p.font then tags[#tags + 1] = tag end end
+  for tag, font in pairs(latex_fonts) do if font then tags[#tags + 1] = tag end end
   table.sort(tags)
-  for _, tag in ipairs(tags) do
-    lines[#lines + 1] = '\\expandafter\\newfontfamily\\csname fwmdfont@' .. tag .. '\\endcsname{' .. ctx.ws[tag].font .. '}'
+  if next(latex_fonts) then
+    lines[#lines + 1] = '\\usepackage{fontspec}'
+    lines[#lines + 1] = '\\providecommand{\\fwmdswitch}[1]{\\ifcsname fwmdfont@#1\\endcsname\\csname fwmdfont@#1\\endcsname\\fi}'
   end
+  for _, tag in ipairs(tags) do
+    lines[#lines + 1] = '\\expandafter\\newfontfamily\\csname fwmdfont@' .. tag .. '\\endcsname{' .. latex_fonts[tag] .. '}'
+  end
+  if #lines == 0 then return nil end
   return pandoc.RawBlock('latex', table.concat(lines, '\n'))
 end
 
@@ -512,35 +683,28 @@ function Pandoc(doc)
   check_mode = doc.meta['fwmd-check'] ~= nil and stringify(doc.meta['fwmd-check']) == 'true'
   read_meta(doc.meta)
 
-  -- pass 1: number the gloss examples in document order, collect ids
-  local n = 0
-  local seen = {}
-  doc:walk({
-    CodeBlock = function(cb)
-      if has_class(cb, 'gloss') then
-        n = n + 1
-        if cb.identifier ~= '' then
-          if seen[cb.identifier] then
-            report('error', 'fwmd.gloss.duplicate-id', pos_of(cb) or 1, 'duplicate id ' .. cb.identifier)
-          end
-          seen[cb.identifier] = true
-          gloss_numbers[cb.identifier] = n
-        end
-      end
-    end,
-  })
+  -- pass 1: parse and number the gloss examples in document order, collect ids, report problems
+  doc = doc:walk({ traverse = 'topdown', Div = number_div, CodeBlock = number_codeblock })
 
-  -- pass 2: Links and CodeBlocks need their numbers; Span/Div/Link handlers share one walk
-  local out = doc:walk({
+  -- pass 2: render. Quiet, because pass 1 already reported; spans, divs and links report here.
+  quiet = false
+  local rendering = {
+    traverse = 'topdown',
     Span = on_span,
     Div = on_div,
-    CodeBlock = on_codeblock,
+    CodeBlock = function(cb)
+      quiet = true
+      local r = on_codeblock(cb)
+      quiet = false
+      return r
+    end,
     Link = function(el)
       local line = pos_of(el) or 1
       on_link_l3(el)
       return on_link(el, line)
     end,
-  })
+  }
+  local out = doc:walk(rendering)
 
   if is_latex() then
     local hi = out.meta['header-includes']
@@ -552,7 +716,8 @@ function Pandoc(doc)
         list[#list + 1] = hi
       end
     end
-    list[#list + 1] = latex_header()
+    local h = latex_header()
+    if h then list[#list + 1] = h end
     out.meta['header-includes'] = pandoc.MetaList(list)
   end
 

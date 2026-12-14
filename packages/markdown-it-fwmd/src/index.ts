@@ -7,7 +7,7 @@ import { Meta, splitFrontMatter } from './yaml';
 type StateBlock = MarkdownIt.StateBlock;
 type StateCore = MarkdownIt.StateCore;
 type Token = MarkdownIt.Token;
-import { Gloss, parseGloss, validTag } from './gloss';
+import { Gloss, Tier, parseGloss, validTag } from './gloss';
 
 interface Ctx {
   vernacular?: string;
@@ -15,26 +15,42 @@ interface Ctx {
   ws: { [tag: string]: { font?: string; direction?: string } };
 }
 
+// Step 4 of the resolution order: script defaults from a small built-in table.
 const RTL_SCRIPTS = new Set(['Arab', 'Hebr', 'Syrc', 'Thaa', 'Nkoo', 'Adlm', 'Rohg', 'Mand', 'Samr']);
-const RTL_LANGS = new Set(['ar', 'he', 'iw', 'fa', 'ur', 'ps', 'sd', 'yi', 'dv', 'ug', 'ckb', 'syr', 'arc']);
+const LANG_SCRIPT: { [lang: string]: string } = {
+  ar: 'Arab', fa: 'Arab', ur: 'Arab', ps: 'Arab', sd: 'Arab', ug: 'Arab', ckb: 'Arab',
+  he: 'Hebr', iw: 'Hebr', yi: 'Hebr', dv: 'Thaa', syr: 'Syrc', arc: 'Syrc',
+};
+const SCRIPT_FONT: { [script: string]: string } = {
+  Arab: 'Scheherazade New', Hebr: 'Ezra SIL', Ethi: 'Abyssinica SIL',
+  Deva: 'Annapurna SIL', Latn: 'Charis SIL', Cyrl: 'Charis SIL',
+};
+const IPA_FONT = 'Doulos SIL';
 
-function scriptDirection(tag: string): string | undefined {
+// The script (explicit subtag, else the language's) and whether the tag has the fonipa variant.
+function scriptOf(tag: string): { script?: string; ipa: boolean } {
   const parts = tag.split('-');
+  let script: string | undefined;
+  let ipa = false;
   for (let i = 1; i < parts.length; i++) {
-    if (parts[i] === 'x') break;
-    if (/^[A-Za-z]{4}$/.test(parts[i])) {
-      const s = parts[i][0].toUpperCase() + parts[i].slice(1).toLowerCase();
-      return RTL_SCRIPTS.has(s) ? 'rtl' : undefined;
-    }
+    const p = parts[i];
+    if (p.toLowerCase() === 'x') break;
+    if (!script && /^[A-Za-z]{4}$/.test(p)) script = p[0].toUpperCase() + p.slice(1).toLowerCase();
+    else if (p.toLowerCase() === 'fonipa') ipa = true;
   }
-  return RTL_LANGS.has(parts[0].toLowerCase()) ? 'rtl' : undefined;
+  if (!script) script = LANG_SCRIPT[parts[0].toLowerCase()];
+  return { script, ipa };
 }
 
+// Per property: front matter first, then the script defaults. dir is undefined when unknown.
 function resolveWs(ctx: Ctx, tag: string): { dir?: string; font?: string } {
-  const fm = ctx.ws[tag] || {};
+  const fm = ctx.ws[tag.toLowerCase()] || {};
+  const { script, ipa } = scriptOf(tag);
   let dir = fm.direction === 'ltr' || fm.direction === 'rtl' ? fm.direction : undefined;
-  if (!dir) dir = scriptDirection(tag);
-  return { dir, font: fm.font };
+  if (!dir) dir = script ? (RTL_SCRIPTS.has(script) ? 'rtl' : 'ltr') : ipa ? 'ltr' : undefined;
+  let font = fm.font;
+  if (!font) font = ipa ? IPA_FONT : script ? SCRIPT_FONT[script] : undefined;
+  return { dir, font };
 }
 
 function str(v: string | Meta | undefined): string | undefined {
@@ -49,7 +65,7 @@ function readMeta(meta: Meta | null): Ctx {
   const ws = meta['writing-systems'];
   if (ws && typeof ws === 'object') {
     for (const [tag, p] of Object.entries(ws)) {
-      if (typeof p === 'object') ctx.ws[tag] = { font: str(p['font']), direction: str(p['direction']) };
+      if (typeof p === 'object') ctx.ws[tag.toLowerCase()] = { font: str(p['font']), direction: str(p['direction']) };
     }
   }
   return ctx;
@@ -67,22 +83,35 @@ function langAttrs(ctx: Ctx, tag: string | null | undefined): string {
 }
 
 const FALLBACK: { [m: string]: 'vernacular' | 'analysis' } = {
-  tx: 'vernacular', mb: 'vernacular', ge: 'analysis', ft: 'analysis', lt: 'analysis', nt: 'analysis',
+  tx: 'vernacular', mb: 'vernacular', ge: 'analysis', ps: 'analysis', ft: 'analysis', lt: 'analysis', nt: 'analysis',
 };
 
-function glossHtml(ctx: Ctx, g: Gloss, id: string | null, number: number): string {
+// The tag a tier is rendered in: its own, else the default for its type; none when the tag is invalid.
+function tierTag(ctx: Ctx, t: Tier): string | undefined {
+  if (t.invalid) return undefined;
+  return t.tag || ctx[FALLBACK[t.marker]];
+}
+
+// kind 'top' is a numbered example (label "1"); 'member' is a lettered member of an .example group (label "a").
+function glossHtml(ctx: Ctx, g: Gloss, id: string | null, label: string, kind: 'top' | 'member'): string {
   const out: string[] = [];
-  out.push(`<div class="example"${id ? ` id="${esc(id)}"` : ''}>`);
-  out.push(`<span class="example-number">(${number})</span>`);
+  const idAttr = id ? ` id="${esc(id)}"` : '';
+  if (kind === 'member') {
+    out.push(`<div class="example-member"${idAttr}>`);
+    out.push(`<span class="example-letter">${label}.</span>`);
+  } else {
+    out.push(`<div class="example"${idAttr}>`);
+    out.push(`<span class="example-number">(${label})</span>`);
+  }
   out.push('<table class="gloss">');
   let ncols = 0;
   if (g.mbwords) for (const w of g.mbwords) ncols += Math.max(w.length, 1);
   else ncols = g.txwords.length;
   for (const t of g.tiers) {
-    const a = langAttrs(ctx, t.tag || ctx[FALLBACK[t.marker]]);
+    const a = langAttrs(ctx, tierTag(ctx, t));
     let row = `<tr class="${t.marker}">`;
-    if (t.marker === 'tx') {
-      g.txwords.forEach((w, i) => {
+    if (t.marker === 'tx' || t.marker === 'ps') {
+      (t.marker === 'tx' ? g.txwords : g.pswords!).forEach((w, i) => {
         const span = g.mbwords ? Math.max(g.mbwords[i].length, 1) : 1;
         row += `<td${span > 1 ? ` colspan="${span}"` : ''}${a}>${esc(w)}</td>`;
       });
@@ -198,36 +227,97 @@ function resolveToken(ctx: Ctx, tok: Token): void {
   }
 }
 
+const hasClass = (t: Token, c: string) => (t.attrGet('class') || '').split(/\s+/).includes(c);
+const isGloss = (t: Token) => t.type === 'fence' && hasClass(t, 'gloss');
+
+function letter(i: number): string { // 1 -> a, 26 -> z, 27 -> aa
+  let s = '';
+  while (i > 0) {
+    const r = (i - 1) % 26;
+    s = String.fromCharCode(97 + r) + s;
+    i = (i - r - 1) / 26;
+  }
+  return s;
+}
+
+interface Slot { gloss: Gloss | null; label?: string; letter?: string; member: boolean }
+
 function fwmdCore(state: StateCore): void {
   const env = state.env as { fwmd?: Ctx };
   const ctx = env.fwmd || { ws: {} };
   const tokens = state.tokens;
-  const numbers: { [id: string]: number } = {};
-  const isGloss = (t: Token) => t.type === 'fence' && (t.attrGet('class') || '').split(/\s+/).includes('gloss');
+  const numbers: { [id: string]: string } = {};
+  const slots = new Map<Token, Slot>();
+  const groups = new Map<Token, string>();
+  const bodyOf = (t: Token) => t.content.replace(/\n$/, '');
   let n = 0;
-  for (const t of tokens) {
-    if (isGloss(t)) {
-      n++;
-      const id = t.attrGet('id');
-      if (id) numbers[id] = n;
+
+  // pass 1: number examples in document order. An invalid gloss takes no number.
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.type === 'div_open' && hasClass(t, 'example')) {
+      let j = i + 1;
+      while (j < tokens.length && !(tokens[j].type === 'div_close' && tokens[j].level === t.level)) j++;
+      const members = tokens.slice(i + 1, j).filter((x) => isGloss(x) && x.level === t.level + 1);
+      if (members.length === 0) continue; // check mode reports fwmd.example.empty
+      const parsed = members.map((m) => ({ m, g: parseGloss(bodyOf(m)) }));
+      let num: string | undefined;
+      if (parsed.some((p) => p.g)) {
+        num = String(++n);
+        groups.set(t, num);
+        const id = t.attrGet('id');
+        if (id) numbers[id] = num;
+      }
+      let k = 0;
+      for (const { m, g } of parsed) {
+        if (g) {
+          const lt = letter(++k);
+          slots.set(m, { gloss: g, label: num! + lt, letter: lt, member: true });
+          const id = m.attrGet('id');
+          if (id) numbers[id] = num! + lt;
+        } else {
+          slots.set(m, { gloss: null, member: true });
+        }
+      }
+    } else if (isGloss(t) && !slots.has(t)) {
+      const g = parseGloss(bodyOf(t));
+      if (g) {
+        const label = String(++n);
+        slots.set(t, { gloss: g, label, member: false });
+        const id = t.attrGet('id');
+        if (id) numbers[id] = label;
+      } else {
+        slots.set(t, { gloss: null, member: false });
+      }
     }
   }
-  n = 0;
+
+  // pass 2: render
+  const out: Token[] = [];
   for (const t of tokens) {
-    if (isGloss(t)) {
-      n++;
-      const g = parseGloss(t.content.replace(/\n$/, ''));
+    out.push(t);
+    const slot = slots.get(t);
+    if (slot) {
       const id = t.attrGet('id');
       t.type = 'html_block';
       t.tag = '';
       t.attrs = null;
       t.info = '';
-      t.content = g
-        ? glossHtml(ctx, g, id, n) + '\n'
-        : `<pre class="gloss-invalid"${id ? ` id="${esc(id)}"` : ''}><code>${esc(t.content)}</code></pre>\n`;
+      t.content = slot.gloss
+        ? glossHtml(ctx, slot.gloss, id, slot.member ? slot.letter! : slot.label!, slot.member ? 'member' : 'top') + '\n'
+        : `<pre class="gloss-invalid"${id ? ` id="${esc(id)}"` : ''}><code>${esc(bodyOf(t))}</code></pre>\n`;
       continue;
     }
-    if (t.type === 'div_open') { resolveToken(ctx, t); dataPrefix(t); }
+    if (t.type === 'div_open') {
+      resolveToken(ctx, t);
+      dataPrefix(t);
+      const num = groups.get(t);
+      if (num) {
+        const head = new state.Token('html_block', '', 0);
+        head.content = `<span class="example-number">(${num})</span>\n`;
+        out.push(head);
+      }
+    }
     if (t.type === 'inline' && t.children) {
       const ch = t.children;
       for (let i = 0; i < ch.length; i++) {
@@ -247,6 +337,7 @@ function fwmdCore(state: StateCore): void {
       }
     }
   }
+  state.tokens = out;
 }
 
 function frontMatterRule(state: StateCore): void {
