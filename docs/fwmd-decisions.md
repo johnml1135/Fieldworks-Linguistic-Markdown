@@ -43,7 +43,7 @@ Linguistic analysis written in Markdown as a first-class citizen: text in any mi
    - LaTeX drops tags it doesn't know;
    - ODT and Typst keep only the primary subtag;
    - JATS and ODT drop `dir`.
-8. Checker: the same Lua filter in check mode, run with `-f commonmark_x+sourcepos`; it gives line-numbered errors for AI authors.
+8. Checker: the same Lua filter in check mode, run with `-f commonmark_x+sourcepos`; it gives line-numbered errors for AI authors. (Superseded by 25: there are now two checkers.)
 9. Ownership:
    - Motif owns FieldWorks rich text ↔ Markdown (already written, Markdig + its extension), and Markdown ↔ FieldWorks HTML.
    - Vern owns the editor GUI and keyboard switching; Paratext 10 Studio gets Vern's editor as an extension.
@@ -78,3 +78,7 @@ These change or settle items above. Spec rules and fixtures are named so each ca
 22. A tag outside the built-in script table gets no font and no `dir` until resolution steps 2 and 3 exist. Accepted as a known limitation; stated in the spec (L1, step 4).
 23. `ps` is morpheme-level, aligned to `\mb` morphemes like `\ge` (Toolbox and FLEx Lex. Gram. Info convention), not word-level. It needs `mb` (`fwmd.gloss.missing-tier` otherwise). Spec table and R-L2-2/4/6, ADR 0004, both implementations; fixtures `l2-gloss-tiers`, `l2-check-gloss-ps-misaligned`, `l2-check-gloss-ps-no-mb`, expected outputs hand-edited, not blessed. (Amends 14.)
 24. An untagged tier and an explicitly tagged tier with the same effective tag (`\ft` defaulting to `en`, plus `\ft-en`) is `fwmd.gloss.duplicate-tier`. Spec R-L2-2; fixture `l2-check-gloss-duplicate-default-tag`. (Round-2 review P3.)
+
+## Owner decisions, round 4 (2026-12-14)
+
+25. One set of check rules, codes, severities and test cases, owned by FWMD (the spec's check section and the fixtures' `expected-errors.json`), and two checkers: `fwmd.lua` in check mode for Pandoc and the Motif CLI, and `markdown-it-fwmd` for editors (Vern, VS Code, Paratext 10). Both emit the same diagnostic codes and severities and are tested against the same fixtures. `markdown-it-fwmd` exports `check(src, options?)` and `resolveWritingSystem(tag, frontMatter)`, and its CLI has `--check`. (Supersedes 8; amends 12, which no longer says the plugin only renders.)

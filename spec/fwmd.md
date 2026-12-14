@@ -1,6 +1,6 @@
 # FWMD specification (draft 0.1)
 
-FieldWorks Linguistic Markdown (FWMD) is Pandoc Markdown plus a few rules for language, writing systems and glossed examples. Pandoc defines the syntax; FieldWorks and Motif define the meaning. Rules are tagged `R-<level>-<n>`; each names the fixtures in `fixtures/` that exercise it. Diagnostic codes are `fwmd.*` and are printed by `filters/fwmd.lua` in check mode.
+FieldWorks Linguistic Markdown (FWMD) is Pandoc Markdown plus a few rules for language, writing systems and glossed examples. Pandoc defines the syntax; FieldWorks and Motif define the meaning. Rules are tagged `R-<level>-<n>`; each names the fixtures in `fixtures/` that exercise it. Diagnostic codes are `fwmd.*` and are produced by both checkers: `filters/fwmd.lua` in check mode (Pandoc, Motif CLI) and `check()` in `markdown-it-fwmd` (editors).
 
 Words MUST, SHOULD and MAY are used in the usual way.
 
@@ -136,7 +136,12 @@ See [palit](/lexicon/palit(2)){.name guid=7d2c9a10-3e4f-4a5b-8c6d-7e8f9a0b1c2d}.
 
 ## Check mode
 
-`pandoc -f <dialect>+sourcepos -L filters/fwmd.lua -M fwmd-check=true -t native -o /dev/null file.md` writes one JSON object per line to stderr, `{"severity","code","line","message"}`, sorted by line, and exits 1 if any has severity `error`. Severities: `error`, `warning`, `info`. Lines are 1-based lines of the file, front matter included.
+This section is the single source of the check rules, codes and severities. There are two checkers and both must produce the same code, severity and line for every fixture's `expected-errors.json`; message text and column are not compared.
+
+- Pandoc: `pandoc -f <dialect>+sourcepos -L filters/fwmd.lua -M fwmd-check=true -t native -o /dev/null file.md` writes one JSON object per line to stderr, `{"severity","code","line","message"}`, sorted by line, and exits 1 if any has severity `error`.
+- Editors: `check(src, options?)` in `markdown-it-fwmd` returns `{code, severity, message, line, endLine?, column?}[]` in the same order. `node dist/cli.js --check file.md` prints the same JSON lines as the filter and exits 1 on an error.
+
+Severities: `error`, `warning`, `info`. Lines are 1-based lines of the file, front matter included. `column` and `endLine` are optional and given only where exact.
 
 | Code | Severity | Fixture |
 |---|---|---|
@@ -158,7 +163,7 @@ See [palit](/lexicon/palit(2)){.name guid=7d2c9a10-3e4f-4a5b-8c6d-7e8f9a0b1c2d}.
 | `fwmd.ref.unknown` | error | `l2-check-ref-unknown` |
 | `fwmd.link.bad-guid` | error | `l3-check-bad-guid`, `l3-check-bad-guid-objects` |
 
-No code has severity `info` yet (see R-L1-10). Check mode exists only in `fwmd.lua`; `markdown-it-fwmd` renders and has no checker, so "both implementations" in this spec means render only.
+No code has severity `info` yet (see R-L1-10). Both implementations check, so "both implementations" in this spec means render and check.
 
 ## Conformance
 
