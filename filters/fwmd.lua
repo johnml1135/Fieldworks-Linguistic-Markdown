@@ -405,9 +405,9 @@ end
 
 local function gloss_latex(g, id, _)
   local o = { '\\begin{exe}', '\\ex' .. (id and ('\\label{' .. id .. '}') or '') }
-  local function join(words)
+  local function join(words, tag)
     local t = {}
-    for _, w in ipairs(words) do for _, m in ipairs(w) do t[#t + 1] = m end end
+    for _, w in ipairs(words) do for _, m in ipairs(w) do t[#t + 1] = latex_lang(tag, m) end end
     return table.concat(t, ' ')
   end
   local gll_done = false
@@ -418,10 +418,10 @@ local function gloss_latex(g, id, _)
     elseif t.marker == 'tx' then
       o[#o + 1] = latex_lang(tag, t.text) .. '\\\\'
     elseif t.marker == 'mb' then
-      o[#o + 1] = '\\gll ' .. latex_lang(tag, join(g.mbwords)) .. '\\\\'
+      o[#o + 1] = '\\gll ' .. join(g.mbwords, tag) .. '\\\\'
       gll_done = true
     elseif t.marker == 'ge' then
-      o[#o + 1] = join(g.gewords) .. '\\\\'
+      o[#o + 1] = join(g.gewords, tier_tag(t)) .. '\\\\'
     elseif t.marker == 'ft' then
       o[#o + 1] = (gll_done and '\\trans ' or '') .. latex_lang(tag, t.text)
     elseif t.marker == 'lt' then

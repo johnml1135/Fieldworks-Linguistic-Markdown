@@ -47,3 +47,13 @@ def test_check(case):
 @pytest.mark.parametrize("case", [c for c in IDS if "-check-" not in c])
 def test_valid_fixture_is_clean(case):
     assert pandoc_check(FIX / case / "input.md") == []
+
+
+def test_latex_smoke():
+    """LaTeX output is not compared byte for byte; it must carry the gb4e example and the font switch."""
+    from impls import DIALECT, FILTER, PANDOC, run
+
+    r = run([PANDOC, "-f", DIALECT, "-L", FILTER, "-t", "latex", FIX / "l2-gloss-fm-font" / "input.md"])
+    assert r.returncode == 0, r.stderr
+    for needle in ("\\begin{exe}", "\\label{ex-palit}", "\\gll ", "\\fwmdswitch{seh}", "\\trans "):
+        assert needle in r.stdout, needle
