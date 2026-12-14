@@ -6,13 +6,15 @@ from html import escape
 VOID = {"br", "hr", "img", "input", "meta", "link"}
 DROP_ATTRS = {"data-pos"}
 HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
-DROP_TAGS = {"colgroup", "tbody", "thead"}  # table furniture that differs between writers
+DROP_TAGS = {"colgroup"}  # Pandoc writes <colgroup> for tables with column widths; markdown-it never does
 
 
 class _N(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.out = []
+        self.pre = 0  # depth inside <pre>: its whitespace is content and is kept
+        self.kept = []
 
     def handle_starttag(self, tag, attrs):
         if tag in DROP_TAGS:
@@ -25,18 +27,18 @@ class _N(HTMLParser):
             if tag in HEADINGS and k == "id":
                 continue  # heading auto-ids are not part of the contract
             if tag == "ol" and k == "type" and v == "1":
-                continue
+                continue  # the default list type; Pandoc writes it, markdown-it does not
             if k == "class":
                 v = " ".join(sorted(v.split()))
                 if not v or tag == "tr" and v in ("header", "odd", "even"):
                     continue
             if k == "style":
                 v = re.sub(r"\s+", " ", v.strip().rstrip(";"))
-                if tag in ("th", "td") and v.startswith("text-align"):
-                    continue
             d[k] = v
         attr = "".join(f' {k}="{escape(v, quote=True)}"' for k, v in sorted(d.items()))
         self.out.append(f"<{tag}{attr}>")
+        if tag == "pre":
+            self.pre += 1
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -45,9 +47,16 @@ class _N(HTMLParser):
         if tag in DROP_TAGS or tag in VOID:
             return
         self.out.append(f"</{tag}>")
+        if tag == "pre":
+            self.pre -= 1
 
     def handle_data(self, data):
-        self.out.append(escape(data, quote=False))
+        if self.pre:
+            # keep the text verbatim: park it behind a placeholder the whitespace rules cannot touch
+            self.kept.append(escape(data, quote=False))
+            self.out.append(f"\x00{len(self.kept) - 1}\x00")
+        else:
+            self.out.append(escape(data, quote=False))
 
 
 def normalize(html: str) -> str:
@@ -55,10 +64,12 @@ def normalize(html: str) -> str:
     p.feed(html)
     s = "".join(p.out)
     s = re.sub(r"\s+", " ", s)
-    s = re.sub(r">\s+<", "><", s)
-    s = re.sub(r"\s+</", "</", s)
-    s = re.sub(r"(<(?:p|td|th|li|span|a|div)(?: [^>]*)?>)\s+", r"\1", s)
+    # Whitespace is dropped only beside block tags; a space between inline elements is content.
+    block = r"(?:p|div|table|thead|tbody|tr|th|td|ul|ol|li|blockquote|h[1-6]|hr|pre)"
+    s = re.sub(rf"\s+(?=</?{block}[ >/])", "", s)
+    s = re.sub(rf"(</?{block}(?: [^>]*)?>)\s+", r"\1", s)
     # one element per line for readable diffs
     s = re.sub(r"(</(?:p|div|table|tr|ul|ol|li|pre|blockquote|h[1-6])>)", r"\1\n", s)
-    s = re.sub(r"(<(?:table|tr|ul|ol|div|p|li|h[1-6]|blockquote)(?: [^>]*)?>)", r"\n\1", s)
-    return "\n".join(l.strip() for l in s.splitlines() if l.strip()) + "\n"
+    s = re.sub(r"(<(?:table|tr|ul|ol|div|p|li|pre|h[1-6]|blockquote)(?: [^>]*)?>)", r"\n\1", s)
+    s = "\n".join(l.strip() for l in s.splitlines() if l.strip()) + "\n"
+    return re.sub("\x00(\\d+)\x00", lambda m: p.kept[int(m.group(1))], s)
