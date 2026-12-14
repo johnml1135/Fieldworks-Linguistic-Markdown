@@ -110,13 +110,13 @@ function glossHtml(ctx: Ctx, g: Gloss, id: string | null, label: string, kind: '
   for (const t of g.tiers) {
     const a = langAttrs(ctx, tierTag(ctx, t));
     let row = `<tr class="${t.marker}">`;
-    if (t.marker === 'tx' || t.marker === 'ps') {
-      (t.marker === 'tx' ? g.txwords : g.pswords!).forEach((w, i) => {
+    if (t.marker === 'tx') {
+      g.txwords.forEach((w, i) => {
         const span = g.mbwords ? Math.max(g.mbwords[i].length, 1) : 1;
         row += `<td${span > 1 ? ` colspan="${span}"` : ''}${a}>${esc(w)}</td>`;
       });
-    } else if (t.marker === 'mb' || t.marker === 'ge') {
-      for (const w of (t.marker === 'mb' ? g.mbwords : g.gewords)!) {
+    } else if (t.marker === 'mb' || t.marker === 'ge' || t.marker === 'ps') {
+      for (const w of (t.marker === 'mb' ? g.mbwords : t.marker === 'ge' ? g.gewords : g.pswords)!) {
         for (const m of w) row += `<td${a}>${esc(m)}</td>`;
       }
     } else {
@@ -260,7 +260,7 @@ function fwmdCore(state: StateCore): void {
       while (j < tokens.length && !(tokens[j].type === 'div_close' && tokens[j].level === t.level)) j++;
       const members = tokens.slice(i + 1, j).filter((x) => isGloss(x) && x.level === t.level + 1);
       if (members.length === 0) continue; // check mode reports fwmd.example.empty
-      const parsed = members.map((m) => ({ m, g: parseGloss(bodyOf(m)) }));
+      const parsed = members.map((m) => ({ m, g: parseGloss(bodyOf(m), ctx) }));
       let num: string | undefined;
       if (parsed.some((p) => p.g)) {
         num = String(++n);
@@ -280,7 +280,7 @@ function fwmdCore(state: StateCore): void {
         }
       }
     } else if (isGloss(t) && !slots.has(t)) {
-      const g = parseGloss(bodyOf(t));
+      const g = parseGloss(bodyOf(t), ctx);
       if (g) {
         const label = String(++n);
         slots.set(t, { gloss: g, label, member: false });

@@ -58,6 +58,8 @@ The key names above (`writing-systems`, `direction`, LDML-style) are fixed by ow
 
 Step 4 uses a built-in table. The script is the explicit script subtag of the tag (`ar-Latn` is Latn) or, when there is none, the script of the language for these languages only: `ar fa ur ps sd ug ckb` Arab; `he iw yi` Hebr; `dv` Thaa; `syr arc` Syrc. A tag with no script subtag and a language not in this list has no known script, hence no known direction and no default font (`seh`, `en`).
 
+Known limitation: until steps 2 and 3 exist, a tag outside this table gets no font and no `dir` from FWMD. Accepted for the draft.
+
 | Script | Direction | Default font |
 |---|---|---|
 | Arab | rtl | Scheherazade New |
@@ -99,7 +101,7 @@ Tier line: `^\\([A-Za-z]{2})(-<tag>)?[ \t]+(.*)$`, where `<tag>` is any run of n
 | `tx` | word text | `txt` on a word | word | vernacular | once, required |
 | `mb` | morph text | `txt` on a morph | morpheme | vernacular | once; with `ge` |
 | `ge` | morph gloss | `gls` | morpheme | analysis | once; with `mb` |
-| `ps` | part of speech | `pos` | word | analysis | once |
+| `ps` | part of speech | `pos` | morpheme | analysis | once; with `mb` |
 | `lt` | literal translation | `lit` | phrase | analysis | repeatable, per tag |
 | `ft` | free translation | `ft` | phrase | analysis | repeatable, per tag |
 | `nt` | note | `note` | phrase | analysis | repeatable, per tag |
@@ -107,11 +109,11 @@ Tier line: `^\\([A-Za-z]{2})(-<tag>)?[ \t]+(.*)$`, where `<tag>` is any run of n
 A tier with no language suffix takes the default for its type (R-L2-3): the front matter's `vernacular` for `tx` and `mb`, its `analysis` for the rest.
 
 - R-L2-1: `tx` is required; `tx`, `mb`, `ge`, `ps` appear at most once; `ft`, `lt`, `nt` may repeat with different tags. Blank lines are ignored. (`l2-gloss-basic`, `l2-gloss-no-morphemes`, `l2-gloss-tiers`)
-- R-L2-2: A line that does not start with a marker is `fwmd.gloss.bad-line`; an unknown marker is `fwmd.gloss.unknown-tier`; a repeated tier (the same marker, and for `ft`/`lt`/`nt` the same tag compared case-insensitively) is `fwmd.gloss.duplicate-tier`; no `tx` is `fwmd.gloss.missing-tx`; `mb` without `ge` (or the reverse) is `fwmd.gloss.missing-tier`. All are errors and make the gloss invalid (R-L2-5). (`l2-check-gloss-bad-line`, `l2-check-gloss-unknown-tier`, `l2-check-gloss-duplicate-tier`, `l2-check-gloss-missing-tx`, `l2-check-gloss-missing-tier`)
+- R-L2-2: A line that does not start with a marker is `fwmd.gloss.bad-line`; an unknown marker is `fwmd.gloss.unknown-tier`; a repeated tier (the same marker, and for `ft`/`lt`/`nt` the same effective tag compared case-insensitively, so an untagged `\ft` that defaults to `en` and `\ft-en` are a repeat) is `fwmd.gloss.duplicate-tier`; no `tx` is `fwmd.gloss.missing-tx`; `mb` without `ge` (or the reverse), or `ps` without `mb`, is `fwmd.gloss.missing-tier`. All are errors and make the gloss invalid (R-L2-5). (`l2-check-gloss-bad-line`, `l2-check-gloss-unknown-tier`, `l2-check-gloss-duplicate-tier`, `l2-check-gloss-duplicate-default-tag`, `l2-check-gloss-missing-tx`, `l2-check-gloss-missing-tier`, `l2-check-gloss-ps-no-mb`)
 - R-L2-3: A tier without a tag takes the default language for its type. This is an error, `fwmd.gloss.missing-lang`, only when the front matter has no such default (no `vernacular` for `tx`/`mb`, no `analysis` for the others); that tier is then rendered with no `lang`. (`l2-gloss-default-lang`, `l2-check-gloss-no-default`)
-- R-L2-4: Alignment (Leipzig rule 2). Split `mb` and `ge` on whitespace. A token ending in `-` or `=`, or followed by a token starting with one, joins the same word; inside a token `-` and `=` separate morphemes, so `nda-pa-lit-a` and `nda- pa- lit -a` mean the same. The number of words in `tx`, `mb` and `ge` must be equal, and each word's morpheme counts in `mb` and `ge` must match. `ps` splits on whitespace only, and its word count must equal `tx`'s. Otherwise `fwmd.gloss.misaligned`, reported on the offending line. (`l2-gloss-multiword`, `l2-check-gloss-misaligned`, `l2-check-gloss-ps-misaligned`)
+- R-L2-4: Alignment (Leipzig rule 2). Split `mb` and `ge` on whitespace. A token ending in `-` or `=`, or followed by a token starting with one, joins the same word; inside a token `-` and `=` separate morphemes, so `nda-pa-lit-a` and `nda- pa- lit -a` mean the same. The number of words in `tx`, `mb` and `ge` must be equal, and each word's morpheme counts in `mb` and `ge` must match. `ps` is morpheme-level and splits like `ge`: its words and each word's morpheme count must match `mb` (the Toolbox and FLEx Lex. Gram. Info convention). Otherwise `fwmd.gloss.misaligned`, reported on the offending line. (`l2-gloss-multiword`, `l2-check-gloss-misaligned`, `l2-check-gloss-ps-misaligned`)
 - R-L2-5: A structurally invalid gloss renders as `<pre class="gloss-invalid">` with its text exactly as written, line breaks included. (`l2-check-gloss-misaligned`)
-- R-L2-6: Rendering: one table per example, one column per morpheme; `tx` and `ps` cells span their word's morphemes; `ft`, `lt`, `nt` span all columns; every cell has the tier's `lang`, `dir` and font. Right-to-left tiers are marked `dir="rtl"`. (`l2-gloss-basic`, `l2-gloss-rtl`, `l2-gloss-fm-font`)
+- R-L2-6: Rendering: one table per example, one column per morpheme; `tx` cells span their word's morphemes (`mb`, `ge` and `ps` have one cell per morpheme); `ft`, `lt`, `nt` span all columns; every cell has the tier's `lang`, `dir` and font. Right-to-left tiers are marked `dir="rtl"`. (`l2-gloss-basic`, `l2-gloss-rtl`, `l2-gloss-fm-font`)
 - R-L2-7: Numbering. Every valid gloss block outside a group, in document order, is numbered from 1 and shown as `(n)`. An invalid gloss (R-L2-5) takes no number and nothing refers to it; the next valid example takes the next number. An `id` is unique across glosses and example groups (`fwmd.gloss.duplicate-id`, `l2-check-duplicate-id`). (`l2-check-gloss-invalid-no-number`)
 - R-L2-8: A link `[(n)](#id)` to a gloss or group id has its text replaced by the current number (`(2)`, or `(2b)` for a member); the written text is free. A link whose text looks like `(2)` or `(2b)` to an unknown id is `fwmd.ref.unknown`. (`l2-gloss-two-examples-ref`, `l2-check-ref-unknown`, `l2-example-group`)
 - R-L2-9: LaTeX output is a gb4e `exe` environment with `\gll` and `\trans`; references become `\ref{id}`; the filter adds `\usepackage{gb4e}` through `header-includes` (see R-L1-10 for the compile status). (`test_latex_smoke`)
@@ -146,7 +148,7 @@ See [palit](/lexicon/palit(2)){.name guid=7d2c9a10-3e4f-4a5b-8c6d-7e8f9a0b1c2d}.
 | `fwmd.ws.undeclared` | warning | `l1-check-undeclared-ws`, `l2-check-gloss-undeclared-ws` |
 | `fwmd.gloss.bad-line` | error | `l2-check-gloss-bad-line` |
 | `fwmd.gloss.unknown-tier` | error | `l2-check-gloss-unknown-tier` |
-| `fwmd.gloss.duplicate-tier` | error | `l2-check-gloss-duplicate-tier` |
+| `fwmd.gloss.duplicate-tier` | error | `l2-check-gloss-duplicate-tier`, `l2-check-gloss-duplicate-default-tag` |
 | `fwmd.gloss.missing-tx` | error | `l2-check-gloss-missing-tx` |
 | `fwmd.gloss.missing-tier` | error | `l2-check-gloss-missing-tier` |
 | `fwmd.gloss.missing-lang` | error | `l2-check-gloss-no-default` |

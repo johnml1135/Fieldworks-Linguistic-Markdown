@@ -11,11 +11,12 @@ export interface Gloss {
   txwords: string[];
   mbwords?: string[][];
   gewords?: string[][];
-  pswords?: string[];
+  pswords?: string[][];
 }
 
 const KNOWN = new Set(['tx', 'mb', 'ge', 'ps', 'ft', 'lt', 'nt']);
 const SINGLE = new Set(['tx', 'mb', 'ge', 'ps']);
+const VERNACULAR = new Set(['tx', 'mb']);
 const isSep = (c: string) => c === '-' || c === '=';
 
 export function validTag(tag: string): boolean {
@@ -58,7 +59,7 @@ export function wordsOfLine(text: string): string[][] {
 }
 
 // Returns null when the gloss is structurally invalid (rendered as <pre class="gloss-invalid">).
-export function parseGloss(text: string): Gloss | null {
+export function parseGloss(text: string, defaults: { vernacular?: string; analysis?: string } = {}): Gloss | null {
   const tiers: Tier[] = [];
   const seen = new Set<string>();
   let ok = true;
@@ -77,7 +78,8 @@ export function parseGloss(text: string): Gloss | null {
     }
     if (body === null || !KNOWN.has(mk)) { ok = false; return; }
     const invalid = tag !== null && !validTag(tag);
-    const key = SINGLE.has(mk) ? mk : mk + '-' + (tag || '').toLowerCase();
+    const dflt = VERNACULAR.has(mk) ? defaults.vernacular : defaults.analysis;
+    const key = SINGLE.has(mk) ? mk : mk + '-' + (tag || dflt || '').toLowerCase();
     if (seen.has(key)) ok = false;
     seen.add(key);
     tiers.push({ marker: mk, tag, invalid, text: body.replace(/\s+$/, ''), line: idx + 1 });
@@ -88,15 +90,17 @@ export function parseGloss(text: string): Gloss | null {
   if (!by.tx) return null;
   if (!by.mb !== !by.ge) return null;
   const g: Gloss = { tiers, txwords: by.tx.text.split(/\s+/).filter(Boolean) };
-  if (by.ps) {
-    g.pswords = by.ps.text.split(/\s+/).filter(Boolean);
-    if (g.pswords.length !== g.txwords.length) return null;
-  }
+  if (by.ps && !by.mb) return null;
   if (by.mb) {
     g.mbwords = wordsOfLine(by.mb.text);
     g.gewords = wordsOfLine(by.ge.text);
+    if (by.ps) g.pswords = wordsOfLine(by.ps.text);
     if (g.mbwords.length !== g.txwords.length || g.gewords.length !== g.mbwords.length) return null;
-    for (let i = 0; i < g.mbwords.length; i++) if (g.mbwords[i].length !== g.gewords[i].length) return null;
+    for (let i = 0; i < g.mbwords.length; i++) {
+      if (g.mbwords[i].length !== g.gewords[i].length) return null;
+      if (g.pswords && g.pswords[i].length !== g.mbwords[i].length) return null;
+    }
+    if (g.pswords && g.pswords.length !== g.mbwords.length) return null;
   }
   return g;
 }

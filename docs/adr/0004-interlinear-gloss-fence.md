@@ -26,7 +26,7 @@ Tiers (owner decision, 2026-12-14) map to FlexText items:
 | `tx` | word `txt` |
 | `mb` | morph `txt` |
 | `ge` | `gls` |
-| `ps` | `pos` |
+| `ps` | morph `pos` (aligned to `mb`, like `ge`) |
 | `lt` | `lit` |
 | `ft` | phrase `ft` |
 | `nt` | `note` |

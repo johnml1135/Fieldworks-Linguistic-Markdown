@@ -153,6 +153,14 @@ l2-check-gloss-no-default:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
   mystmd: xfail
+l2-check-gloss-ps-no-mb:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
+l2-check-gloss-duplicate-default-tag:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
 l2-check-gloss-ps-misaligned:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass

@@ -376,7 +376,7 @@ local function parse_gloss(text, fence_line)
                 'tier \\' .. mk .. ' has no language suffix and the front matter has no ' .. FALLBACK[mk] .. ':')
             end
           end
-          local key = SINGLE[mk] and mk or (mk .. '-' .. ((tag or ''):lower()))
+          local key = SINGLE[mk] and mk or (mk .. '-' .. ((tag or ctx[FALLBACK[mk]] or ''):lower()))
           if seen[key] then
             report('error', 'fwmd.gloss.duplicate-tier', lineno, 'tier \\' .. mk .. ' appears twice')
             ok = false
@@ -400,18 +400,14 @@ local function parse_gloss(text, fence_line)
   end
   local g = { tiers = tiers, txwords = {}, by = by }
   for w in by.tx.text:gmatch('%S+') do g.txwords[#g.txwords + 1] = w end
-  if by.ps then
-    g.pswords = {}
-    for w in by.ps.text:gmatch('%S+') do g.pswords[#g.pswords + 1] = w end
-    if #g.pswords ~= #g.txwords then
-      report('error', 'fwmd.gloss.misaligned', by.ps.line,
-        '\\ps has ' .. #g.pswords .. ' words, \\tx has ' .. #g.txwords)
-      return nil
-    end
+  if by.ps and not by.mb then
+    report('error', 'fwmd.gloss.missing-tier', by.ps.line, '\\ps needs \\mb and \\ge: it aligns to the morphemes')
+    return nil
   end
   if by.mb then
     g.mbwords = words_of_line(by.mb.text)
     g.gewords = words_of_line(by.ge.text)
+    if by.ps then g.pswords = words_of_line(by.ps.text) end
     if #g.mbwords ~= #g.txwords then
       report('error', 'fwmd.gloss.misaligned', by.mb.line,
         '\\mb has ' .. #g.mbwords .. ' words, \\tx has ' .. #g.txwords)
@@ -427,6 +423,20 @@ local function parse_gloss(text, fence_line)
         report('error', 'fwmd.gloss.misaligned', by.ge.line,
           'word ' .. i .. ': \\ge has ' .. #g.gewords[i] .. ' morphemes, \\mb has ' .. #g.mbwords[i])
         return nil
+      end
+    end
+    if g.pswords then
+      if #g.pswords ~= #g.mbwords then
+        report('error', 'fwmd.gloss.misaligned', by.ps.line,
+          '\\ps has ' .. #g.pswords .. ' words, \\mb has ' .. #g.mbwords)
+        return nil
+      end
+      for i = 1, #g.mbwords do
+        if #g.mbwords[i] ~= #g.pswords[i] then
+          report('error', 'fwmd.gloss.misaligned', by.ps.line,
+            'word ' .. i .. ': \\ps has ' .. #g.pswords[i] .. ' morphemes, \\mb has ' .. #g.mbwords[i])
+          return nil
+        end
       end
     end
   end
@@ -461,14 +471,14 @@ local function gloss_html(g, id, label, kind)
   for _, t in ipairs(g.tiers) do
     local a = html_lang_attrs(tier_tag(t))
     local row = '<tr class="' .. t.marker .. '">'
-    if t.marker == 'tx' or t.marker == 'ps' then
-      local words = t.marker == 'tx' and g.txwords or g.pswords
+    if t.marker == 'tx' then
+      local words = g.txwords
       for i, w in ipairs(words) do
         local span = g.mbwords and math.max(#g.mbwords[i], 1) or 1
         row = row .. '<td' .. (span > 1 and (' colspan="' .. span .. '"') or '') .. a .. '>' .. esc(w) .. '</td>'
       end
-    elseif t.marker == 'mb' or t.marker == 'ge' then
-      for _, w in ipairs(t.marker == 'mb' and g.mbwords or g.gewords) do
+    elseif t.marker == 'mb' or t.marker == 'ge' or t.marker == 'ps' then
+      for _, w in ipairs(t.marker == 'mb' and g.mbwords or t.marker == 'ge' and g.gewords or g.pswords) do
         for _, m in ipairs(w) do row = row .. '<td' .. a .. '>' .. esc(m) .. '</td>' end
       end
     else
@@ -500,7 +510,7 @@ local function gloss_latex(g, id, kind)
     if t.marker == 'tx' then
       o[#o + 1] = latex_lang(tag, t.text) .. '\\\\'
     elseif t.marker == 'ps' then
-      o[#o + 1] = '\\\\ ' .. latex_lang(tag, t.text)
+      o[#o + 1] = '\\\\ ' .. join(g.pswords, tag)
     elseif t.marker == 'mb' then
       o[#o + 1] = '\\gll ' .. join(g.mbwords, tag) .. '\\\\'
       gll_done = true

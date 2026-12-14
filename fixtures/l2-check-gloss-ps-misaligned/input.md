@@ -5,6 +5,8 @@ analysis: en
 ---
 
 ```{.gloss}
-\tx-seh  ndapalita mwana
-\ps-en   V
+\tx-seh  ndapalita
+\mb-seh  nda-  pa-   lit  -a
+\ge-en   1SG-  PST-  buy  -FV
+\ps-en   PRO- TAM- V
 ```
