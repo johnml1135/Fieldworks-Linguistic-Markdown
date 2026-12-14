@@ -68,8 +68,8 @@ PANDOC=/path/to/pandoc .venv/bin/pytest conformance   # PANDOC defaults to `pand
 ```ts
 import { check, parseFrontMatter, resolveWritingSystem } from 'markdown-it-fwmd';
 
-// Diagnostics for a document: { code, severity, message, line, endLine?, column? }.
-// Lines are 1-based and count the front matter. Same codes, severities and lines as fwmd.lua.
+// Diagnostics: { code, severity, message, line, endLine?, column?, endColumn? }. column/endColumn are 1-based UTF-16 units,
+// given for token-level codes (see the spec). Lines are 1-based and count the front matter. Same codes, severities, lines and columns as fwmd.lua.
 const diagnostics = check(documentText);           // check(text, { ignore: ['fwmd.ws.undeclared'] }) drops codes
 for (const d of diagnostics) showMarker(d.line, d.severity, d.code, d.message);
 
