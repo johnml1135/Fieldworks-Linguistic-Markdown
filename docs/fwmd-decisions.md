@@ -69,4 +69,12 @@ These change or settle items above. Spec rules and fixtures are named so each ca
 16. `dir` is always written when the direction is known, `ltr` and `rtl`. Spec R-L1-8; fixtures `l1-rtl-script-default`, `l1-font-by-script`. (Replaces "only rtl, or stated in front matter"; amends decision 5.)
 17. The front matter key names (`writing-systems`, `direction`, LDML-style) stay. Motif follows (sillsdev/motif#1598). Motif issues #1597-#1600 are in `tracking/upstream.md`.
 18. Sub-examples (`.example` div, lettered members) are accepted and normative, implemented in both implementations. Spec R-L2-10; fixtures `l2-example-group`, `l2-check-example-empty`, `l2-check-example-invalid-member`. (Settles the open question in decision 6.)
-19. Licence: not chosen yet. No LICENSE file; `package.json` says `UNLICENSED` and `private: true` until the owner chooses.
+19. Licence: not chosen yet. (Superseded by 20.)
+
+## Owner decisions, round 3 (2026-12-14)
+
+20. Licence is MIT, copyright holder John Lambert, 2026. `LICENSE` added; `package.json` says `"license": "MIT"` and is no longer `private`; README says so. (Supersedes 19.)
+21. The fonts for Hebr, Ethi and Deva (Ezra SIL, Abyssinica SIL, Annapurna SIL) are accepted.
+22. A tag outside the built-in script table gets no font and no `dir` until resolution steps 2 and 3 exist. Accepted as a known limitation; stated in the spec (L1, step 4).
+23. `ps` is morpheme-level, aligned to `\mb` morphemes like `\ge` (Toolbox and FLEx Lex. Gram. Info convention), not word-level. It needs `mb` (`fwmd.gloss.missing-tier` otherwise). Spec table and R-L2-2/4/6, ADR 0004, both implementations; fixtures `l2-gloss-tiers`, `l2-check-gloss-ps-misaligned`, `l2-check-gloss-ps-no-mb`, expected outputs hand-edited, not blessed. (Amends 14.)
+24. An untagged tier and an explicitly tagged tier with the same effective tag (`\ft` defaulting to `en`, plus `\ft-en`) is `fwmd.gloss.duplicate-tier`. Spec R-L2-2; fixture `l2-check-gloss-duplicate-default-tag`. (Round-2 review P3.)
