@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { resolveWritingSystem, check } = require('../dist/index');
+const { resolveWritingSystem, check, parseFrontMatter } = require('../dist/index');
 
 const fm = {
   'writing-systems': {
@@ -49,4 +49,17 @@ test('check() reports code, severity and 1-based line counting front matter', ()
   assert.strictEqual(d[0].line, 6);
   assert.deepStrictEqual(check(src, { ignore: ['fwmd.lang.invalid-tag'] }), []);
   assert.deepStrictEqual(check('plain text\n'), []);
+});
+
+test('parseFrontMatter feeds resolveWritingSystem', () => {
+  const src = '---\nfwmd: 1\nvernacular: seh\nwriting-systems:\n  seh:\n    font: Charis SIL\n---\n\ntext\n';
+  const { frontMatter, lines } = parseFrontMatter(src);
+  assert.strictEqual(lines, 7);
+  assert.strictEqual(frontMatter.vernacular, 'seh');
+  assert.strictEqual(resolveWritingSystem(frontMatter.vernacular, frontMatter).font, 'Charis SIL');
+  assert.deepStrictEqual(parseFrontMatter('no front matter\n'), { frontMatter: null, lines: 0 });
+});
+
+test('malformed attributes are silent, as in Pandoc', () => {
+  assert.deepStrictEqual(check('[d]{lang=q q} [e]{x=} [f]{.v lang}\n'), []);
 });

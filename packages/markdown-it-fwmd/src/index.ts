@@ -361,5 +361,14 @@ export default function fwmd(md: MarkdownIt): void {
   md.core.ruler.after('fwmd_restore', 'fwmd', fwmdCore);
 }
 
+/**
+ * The parsed YAML front matter of a document (null when there is none), for resolveWritingSystem().
+ * check() does not return it. `lines` is how many lines the front matter takes.
+ */
+export function parseFrontMatter(src: string): { frontMatter: Meta | null; lines: number } {
+  const { meta, lines } = splitFrontMatter(src);
+  return { frontMatter: meta, lines };
+}
+
 export { check } from './check';
 export type { Diagnostic, CheckOptions } from './check';

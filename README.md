@@ -66,7 +66,7 @@ PANDOC=/path/to/pandoc .venv/bin/pytest conformance   # PANDOC defaults to `pand
 ## Use it from an editor
 
 ```ts
-import { check, resolveWritingSystem } from 'markdown-it-fwmd';
+import { check, parseFrontMatter, resolveWritingSystem } from 'markdown-it-fwmd';
 
 // Diagnostics for a document: { code, severity, message, line, endLine?, column? }.
 // Lines are 1-based and count the front matter. Same codes, severities and lines as fwmd.lua.
@@ -74,11 +74,21 @@ const diagnostics = check(documentText);           // check(text, { ignore: ['fw
 for (const d of diagnostics) showMarker(d.line, d.severity, d.code, d.message);
 
 // At the cursor: the writing system of the enclosing span, div or gloss tier.
-// frontMatter is the parsed YAML front matter object (null when there is none).
+// check() does not return the front matter; parseFrontMatter() does: { frontMatter, lines }.
+const { frontMatter } = parseFrontMatter(documentText);
 const ws = resolveWritingSystem('seh', frontMatter);
 // { tag, name?, font?, direction?, keyboard? }: switch the font, text direction and keyboard to match.
 ```
 
-Call `check` on each change (it parses the whole document, in milliseconds for a chapter). Resolution follows the spec order as far as it is implemented: front matter, then the built-in script defaults; a property with neither is left out, and `keyboard` comes only from front matter. `column` is not given yet. `node dist/cli.js --check file.md` prints the diagnostics as JSON lines on stderr, as `fwmd.lua` does, and exits 1 on an error.
+Notes for editor authors:
+
+- Call `check` on each change; it parses the whole document, in milliseconds for a chapter.
+- Diagnostics are line-level. `column` is never given today. `endLine` is given rarely (an empty `.example` group), so do not rely on it; underline the whole line.
+- A span that runs over several lines is reported on the line where it starts.
+- `resolveWritingSystem` takes a tag, not a class. The caller maps `.v` to the front matter's `vernacular` and `.a` to `analysis` before calling.
+- An element's own `dir=` beats every resolution step, so apply it after the result.
+- Resolution follows the spec order as far as it is implemented: front matter, then the built-in script defaults. A property with neither is left out, and `keyboard` comes only from front matter.
+- Malformed attribute blocks such as `[d]{lang=q q}` are plain text in Pandoc and here, so they get no diagnostic and no writing system.
+- `node dist/cli.js --check file.md` prints the diagnostics as JSON lines on stderr, as `fwmd.lua` does, and exits 1 on an error.
 
 Render: `pandoc -f commonmark_x-smart-emoji-alerts-tex_math_dollars-definition_lists-task_lists-implicit_header_references -L filters/fwmd.lua -t html file.md`. Check: see the spec's "Check mode".
