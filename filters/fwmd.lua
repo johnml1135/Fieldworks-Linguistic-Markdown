@@ -25,7 +25,7 @@ local function json_str(s)
 end
 
 local function report(severity, code, line, message)
-  diagnostics[#diagnostics + 1] = { severity = severity, code = code, line = line or 1, message = message }
+  diagnostics[#diagnostics + 1] = { seq = #diagnostics, severity = severity, code = code, line = line or 1, message = message }
 end
 
 -- "path@10:6-10:23" -> 10, 6
@@ -557,7 +557,7 @@ function Pandoc(doc)
   end
 
   if check_mode then
-    table.sort(diagnostics, function(a, b) return a.line < b.line end)
+    table.sort(diagnostics, function(a, b) if a.line ~= b.line then return a.line < b.line end return a.seq < b.seq end)
     local failed = false
     for _, d in ipairs(diagnostics) do
       io.stderr:write(string.format('{"severity":%s,"code":%s,"line":%d,"message":%s}\n',
