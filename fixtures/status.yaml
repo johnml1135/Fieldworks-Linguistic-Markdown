@@ -38,6 +38,10 @@ l1-explicit-dir-wins:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
   mystmd: xfail
+l1-extension-attributes:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  mystmd: xfail
 l1-fm-font:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
