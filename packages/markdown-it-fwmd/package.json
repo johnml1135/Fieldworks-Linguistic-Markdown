@@ -4,8 +4,13 @@
   "description": "markdown-it plugin for FieldWorks Linguistic Markdown (FWMD)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
-  "bin": { "fwmd-html": "dist/cli.js" },
-  "scripts": { "build": "tsc" },
+  "bin": {
+    "fwmd-html": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "tsc && node --test test/*.test.js"
+  },
   "license": "MIT",
   "dependencies": {
     "markdown-it": "^14.1.0",
