@@ -1,7 +1,7 @@
 [
   {
     "severity": "error",
-    "code": "fwmd.gloss.missing-lang",
+    "code": "fwmd.lang.invalid-tag",
     "line": 8
   }
 ]

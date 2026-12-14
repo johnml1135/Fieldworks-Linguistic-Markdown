@@ -1,0 +1,12 @@
+[
+  {
+    "severity": "error",
+    "code": "fwmd.gloss.missing-lang",
+    "line": 2
+  },
+  {
+    "severity": "error",
+    "code": "fwmd.gloss.missing-lang",
+    "line": 3
+  }
+]
