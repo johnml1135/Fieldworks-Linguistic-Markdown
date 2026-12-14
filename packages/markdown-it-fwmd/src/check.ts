@@ -3,6 +3,7 @@
 import MarkdownIt from 'markdown-it';
 import { Ctx, fwmdSyntax } from './plugin.js';
 import { parseGloss, validTag } from './gloss.js';
+import { parseKeyboard, scanKeyboards } from './ws.js';
 
 type Token = MarkdownIt.Token;
 
@@ -63,6 +64,12 @@ export function check(src: string, options: CheckOptions = {}): Diagnostic[] {
 
   if (ctx.version !== undefined && ctx.version !== '1') {
     report('error', 'fwmd.version.unsupported', 1, `fwmd: ${ctx.version} is not supported (expected 1)`);
+  }
+
+  for (const k of scanKeyboards(src.split(/\r?\n/).slice(0, ctx.offset))) {
+    if (!parseKeyboard(k.value)) {
+      report('warning', 'fwmd.ws.bad-keyboard', k.line, `keyboard of ${k.tag} is not keyman:<id> or system:<layout>: ${k.value}`);
+    }
   }
 
   // pass 1: parse every gloss once, number examples, collect ids

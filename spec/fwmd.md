@@ -34,7 +34,7 @@ A file that uses none of the rest of this spec is L0 and reads as ordinary Markd
 | `fwmd: 1` | Format version. Any other value is `fwmd.version.unsupported`. |
 | `vernacular:` | BCP 47 tag that `.v` stands for. |
 | `analysis:` | BCP 47 tag that `.a` stands for. |
-| `writing-systems:` | Map from tag to `{name, font, keyboard, direction}`; `direction` is `ltr` or `rtl`. Names follow LDML / WritingSystemDefinition. Keys are matched case-insensitively. |
+| `writing-systems:` | Map from tag to `{name, font, keyboard, direction}`; `direction` is `ltr` or `rtl`; `keyboard` is `keyman:<id>` or `system:<layout>` (R-L1-16). Names follow LDML / WritingSystemDefinition. Keys are matched case-insensitively. |
 | `writing-systems-dir:` | Directory of LDML files (resolution step 2). Not yet implemented. |
 
 Unmarked text is in no declared language. The front matter is written by Motif's export; an AI author writes only `lang=`.
@@ -52,12 +52,13 @@ The key names above (`writing-systems`, `direction`, LDML-style) are fixed by ow
 - R-L1-12: Extension attributes and keys. An attribute FWMD does not define (for example Motif's `bold=on`, `custom-style=`, `field=`, `p6=..`) and a front matter key it does not define (for example `record:`) are preserved verbatim by any tool that rewrites a file. Rendering ignores them, except that Pandoc may honour `custom-style` for DOCX, and neither checker ever reports them. In HTML both implementations write an extension attribute as `data-<name>`, on spans, divs, links and gloss fences alike. Their meaning belongs to the tool that wrote them; Motif's are defined in Motif's own spec. (`l1-extension-attributes`)
 - R-L1-13: A file name never decides whether a file is FWMD. `.fw.md` is recommended, any name works, and a checker does not look at the name.
 - R-L1-14: An attribute block is read only when it is well formed: each item is `#id`, `.class` or `key=value` with a non-empty value. Otherwise the text stays literal and no diagnostic is given by either checker, as in Pandoc (`[d]{lang=q q}`, `[e]{x=}`, `[f]{.v lang}`). (`l1-malformed-attributes`)
+- R-L1-16: A `keyboard:` value is `keyman:<id>`, where `<id>` is a Keyman keyboard id of one or more of `a-z`, `0-9` and `_`, or `system:<layout>`, where `<layout>` is an operating-system keyboard layout name or id, kept opaque and not empty. Any other value is the warning `fwmd.ws.bad-keyboard`, given on the line of the `keyboard:` key (front matter has no column). `resolveWritingSystem` returns the value as written in `keyboard` and, when it is valid, the parsed `keyboardRef: {kind: 'keyman' | 'system', id}`. Rendering ignores the keyboard. (`l1-check-bad-keyboard`)
 - R-L1-11: BCP 47 tags are compared case-insensitively: against front matter keys, `vernacular`, `analysis`, and each other. The tag is written to the output as the author wrote it. (`l1-case-insensitive-tag`)
 - `ws=` from earlier Motif drafts is not accepted and has no alias.
 
 **Writing-system resolution.** For each of name, font, direction and keyboard, the first match wins: (1) front matter `writing-systems:`; (2) project LDML; (3) SIL langtags.json; (4) script defaults. A `dir` written on the element beats all of these.
 
-**Implemented: steps 1 and 4 only.** Step 2 (LDML) and step 3 (langtags.json) are specified here but not implemented in either implementation; nothing reads `writing-systems-dir:`. Step 4 covers direction and font; it has no keyboard.
+**Implemented: steps 1 and 4 only.** Step 2 (LDML) and step 3 (langtags.json) are specified here but not implemented in either implementation; nothing reads `writing-systems-dir:`. Step 4 covers direction and font; it has no keyboard (a keyboard comes from front matter only, R-L1-16).
 
 Step 4 uses a built-in table. The script is the explicit script subtag of the tag (`ar-Latn` is Latn) or, when there is none, the script of the language for these languages only: `ar fa ur ps sd ug ckb` Arab; `he iw yi` Hebr; `dv` Thaa; `syr arc` Syrc. A tag with no script subtag and a language not in this list has no known script, hence no known direction and no default font (`seh`, `en`).
 
@@ -154,6 +155,7 @@ Severities: `error`, `warning`, `info`. Lines are 1-based lines of the file, fro
 | `fwmd.lang.no-analysis` | error | `l1-check-no-analysis` |
 | `fwmd.lang.duplicate` | error | `l1-check-duplicate-lang` |
 | `fwmd.ws.undeclared` | warning | `l1-check-undeclared-ws`, `l2-check-gloss-undeclared-ws` |
+| `fwmd.ws.bad-keyboard` | warning | `l1-check-bad-keyboard` |
 | `fwmd.gloss.bad-line` | error | `l2-check-gloss-bad-line` |
 | `fwmd.gloss.unknown-tier` | error | `l2-check-gloss-unknown-tier` |
 | `fwmd.gloss.duplicate-tier` | error | `l2-check-gloss-duplicate-tier`, `l2-check-gloss-duplicate-default-tag` |

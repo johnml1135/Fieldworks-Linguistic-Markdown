@@ -4,14 +4,14 @@ const { resolveWritingSystem, check, parseFrontMatter } = require('../dist/cjs/i
 
 const fm = {
   'writing-systems': {
-    seh: { name: 'Sena', font: 'Charis SIL', keyboard: 'Sena Keyboard', direction: 'ltr' },
+    seh: { name: 'Sena', font: 'Charis SIL', keyboard: 'keyman:sena', direction: 'ltr' },
     AR: { direction: 'rtl' },
   },
 };
 
 test('front matter wins over defaults, per property', () => {
   assert.deepStrictEqual(resolveWritingSystem('seh', fm), {
-    tag: 'seh', name: 'Sena', font: 'Charis SIL', direction: 'ltr', keyboard: 'Sena Keyboard',
+    tag: 'seh', name: 'Sena', font: 'Charis SIL', direction: 'ltr', keyboard: 'keyman:sena',
   });
   // direction only in front matter: font still comes from the script
   assert.deepStrictEqual(resolveWritingSystem('ar', fm), { tag: 'ar', font: 'Scheherazade New', direction: 'rtl' });
@@ -62,4 +62,23 @@ test('parseFrontMatter feeds resolveWritingSystem', () => {
 
 test('malformed attributes are silent, as in Pandoc', () => {
   assert.deepStrictEqual(check('[d]{lang=q q} [e]{x=} [f]{.v lang}\n'), []);
+});
+
+test('keyboard is returned as written, and parsed when it is keyman:<id> or system:<layout>', () => {
+  const ws = (kb) => resolveWritingSystem('x-a', { 'writing-systems': { 'x-a': { keyboard: kb } } });
+  assert.deepStrictEqual(ws('keyman:sil_ipa'), { tag: 'x-a', keyboard: 'keyman:sil_ipa', keyboardRef: { kind: 'keyman', id: 'sil_ipa' } });
+  assert.deepStrictEqual(ws('system:Arabic - 101').keyboardRef, { kind: 'system', id: 'Arabic - 101' });
+  for (const bad of ['Sena Keyboard', 'keyman:Hebrew', 'keyman:', 'system:', 'os:x']) {
+    const r = ws(bad);
+    assert.strictEqual(r.keyboard, bad);
+    assert.strictEqual(r.keyboardRef, undefined);
+  }
+});
+
+test('check() warns fwmd.ws.bad-keyboard on the line of the keyboard key', () => {
+  const src = '---\nfwmd: 1\nwriting-systems:\n  a:\n    keyboard: nope\n  b: {keyboard: keyman:ok_1}\n  c: {keyboard: \'keyman:No\'}\n---\n\ntext\n';
+  assert.deepStrictEqual(check(src).map((d) => [d.code, d.severity, d.line]), [
+    ['fwmd.ws.bad-keyboard', 'warning', 5],
+    ['fwmd.ws.bad-keyboard', 'warning', 7],
+  ]);
 });

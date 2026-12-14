@@ -3,7 +3,29 @@
 import { Meta, splitFrontMatter } from './yaml.js';
 
 export interface WsProps { name?: string; font?: string; direction?: string; keyboard?: string }
-export interface ResolvedWs { tag: string; name?: string; font?: string; direction?: 'ltr' | 'rtl'; keyboard?: string }
+export interface KeyboardRef { kind: 'keyman' | 'system'; id: string }
+export interface ResolvedWs {
+  tag: string;
+  name?: string;
+  font?: string;
+  direction?: 'ltr' | 'rtl';
+  /** The front matter value as written. */
+  keyboard?: string;
+  /** keyboard parsed (spec R-L1-16): `keyman:<id>` or `system:<layout>`; absent when keyboard is absent or not in that format. */
+  keyboardRef?: KeyboardRef;
+}
+
+const KEYMAN = /^keyman:([a-z0-9_]+)$/;
+const SYSTEM = /^system:(.*\S.*)$/;
+
+/** Parses a keyboard value: `keyman:<id>` (id is [a-z0-9_]+) or `system:<layout>` (opaque, non-empty). */
+export function parseKeyboard(value: string): KeyboardRef | undefined {
+  const k = KEYMAN.exec(value);
+  if (k) return { kind: 'keyman', id: k[1] };
+  const s = SYSTEM.exec(value);
+  if (s) return { kind: 'system', id: s[1] };
+  return undefined;
+}
 
 // Step 4 of the resolution order: script defaults from a small built-in table.
 const RTL_SCRIPTS = new Set(['Arab', 'Hebr', 'Syrc', 'Thaa', 'Nkoo', 'Adlm', 'Rohg', 'Mand', 'Samr']);
@@ -44,7 +66,11 @@ export function resolveWs(entries: { [lowerTag: string]: WsProps }, tag: string)
   if (fm.name) out.name = fm.name;
   if (font) out.font = font;
   if (direction) out.direction = direction;
-  if (fm.keyboard) out.keyboard = fm.keyboard;
+  if (fm.keyboard) {
+    out.keyboard = fm.keyboard;
+    const ref = parseKeyboard(fm.keyboard);
+    if (ref) out.keyboardRef = ref;
+  }
   return out;
 }
 
@@ -73,7 +99,7 @@ export function wsEntries(frontMatter: unknown): { [lowerTag: string]: WsProps }
  * The writing system an editor should use for a BCP 47 tag: name, font, direction and keyboard.
  * frontMatter is the parsed YAML front matter object (or null). Tags match case-insensitively.
  * Per property the front matter entry wins, then the built-in script defaults; a property with
- * neither is left out (spec L1, "Writing-system resolution", steps 1 and 4).
+ * neither is left out (spec L1, "Writing-system resolution", steps 1, 3 and 4).
  */
 export function resolveWritingSystem(tag: string, frontMatter?: unknown): ResolvedWs {
   return resolveWs(wsEntries(frontMatter), tag);
@@ -88,3 +114,45 @@ export function parseFrontMatter(src: string): { frontMatter: Meta | null; lines
   return { frontMatter: meta, lines };
 }
 export type { Meta } from './yaml.js';
+
+/**
+ * The keyboard values of the front matter `writing-systems:` block with the line each is on (1-based,
+ * counting from the first line of the file), in document order. Found by reading the lines, so check()
+ * and fwmd.lua give the same line. Block maps and one-line flow maps (`seh: {keyboard: keyman:x}`) are read.
+ */
+export function scanKeyboards(lines: string[]): { tag: string; value: string; line: number }[] {
+  const out: { tag: string; value: string; line: number }[] = [];
+  const unq = (v: string) => {
+    v = v.trim();
+    return (v.startsWith('"') && v.endsWith('"') && v.length > 1) || (v.startsWith("'") && v.endsWith("'") && v.length > 1)
+      ? v.slice(1, -1)
+      : v;
+  };
+  if (!lines.length || !/^---[ \t]*$/.test(lines[0])) return out;
+  let inWs = false;
+  let childIndent = -1;
+  let tag = '';
+  for (let i = 1; i < lines.length; i++) {
+    const raw = lines[i];
+    if (/^(?:---|\.\.\.)[ \t]*$/.test(raw)) break;
+    if (!raw.trim() || raw.trim().startsWith('#')) continue;
+    const indent = raw.length - raw.trimStart().length;
+    if (indent === 0) { inWs = /^writing-systems\s*:\s*$/.test(raw); childIndent = -1; continue; }
+    if (!inWs) continue;
+    if (childIndent < 0) childIndent = indent;
+    if (indent === childIndent) {
+      const m = /^\s*(?:"([^"]*)"|'([^']*)'|([^:\s][^:]*?))\s*:\s*(.*)$/.exec(raw);
+      if (!m) continue;
+      tag = m[1] ?? m[2] ?? m[3];
+      const flow = /^\{.*\}\s*$/.exec(m[4]);
+      if (flow) {
+        const k = /(?:^|[{,])\s*keyboard\s*:\s*("[^"]*"|'[^']*'|[^,}]*)/.exec(m[4]);
+        if (k && unq(k[1])) out.push({ tag, value: unq(k[1]), line: i + 1 });
+      }
+    } else if (indent > childIndent) {
+      const k = /^\s*keyboard\s*:\s*(.*)$/.exec(raw);
+      if (k && unq(k[1])) out.push({ tag, value: unq(k[1]), line: i + 1 });
+    }
+  }
+  return out;
+}

@@ -5,4 +5,4 @@ export type { Ctx } from './plugin.js';
 export { check } from './check.js';
 export type { Diagnostic, CheckOptions } from './check.js';
 export { resolveWritingSystem, parseFrontMatter } from './ws.js';
-export type { ResolvedWs, Meta } from './ws.js';
+export type { ResolvedWs, KeyboardRef, Meta } from './ws.js';

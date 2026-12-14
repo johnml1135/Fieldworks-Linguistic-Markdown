@@ -30,6 +30,24 @@ local function report(severity, code, line, message)
   diagnostics[#diagnostics + 1] = { seq = #diagnostics, severity = severity, code = code, line = line or 1, message = message }
 end
 
+-- The input file's lines (CR removed), for columns and front matter lines. nil when the input is not a
+-- file (stdin): the diagnostics then have no column.
+local source_cache
+local function source_lines()
+  if source_cache ~= nil then return source_cache or nil end
+  source_cache = false
+  local files = PANDOC_STATE and PANDOC_STATE.input_files
+  local path = files and files[1]
+  if not path then return nil end
+  local f = io.open(path, 'rb')
+  if not f then return nil end
+  local lines = {}
+  for l in (f:read('a') .. '\n'):gmatch('(.-)\r?\n') do lines[#lines + 1] = l end
+  f:close()
+  source_cache = lines
+  return lines
+end
+
 -- "path@10:6-10:23" -> 10, 6. A block inside a quote or list item has several ranges
 -- ("path@9:3-10:1;10:3-11:1"): the first one is where it starts.
 local function pos_of(el)
@@ -53,6 +71,57 @@ local function meta_str(m)
   return s
 end
 
+-- keyboard: `keyman:<id>` (id is [a-z0-9_]+) or `system:<layout>` (opaque, not empty). Spec R-L1-16.
+local function valid_keyboard(v)
+  return v:match('^keyman:[a-z0-9_]+$') ~= nil or v:match('^system:.*%S') ~= nil
+end
+
+local function unquote(v)
+  v = v:match('^%s*(.-)%s*$')
+  if #v > 1 and ((v:sub(1, 1) == '"' and v:sub(-1) == '"') or (v:sub(1, 1) == "'" and v:sub(-1) == "'")) then
+    return v:sub(2, -2)
+  end
+  return v
+end
+
+-- The keyboard values under front matter writing-systems: with their line, in document order (block maps and
+-- one-line flow maps). Read from the source lines, like markdown-it-fwmd, so both give the same line.
+local function scan_keyboards(lines)
+  local out = {}
+  if #lines == 0 or not lines[1]:match('^%-%-%-[ \t]*$') then return out end
+  local in_ws, child_indent, tag = false, -1, ''
+  for i = 2, #lines do
+    local raw = lines[i]
+    if raw:match('^%-%-%-[ \t]*$') or raw:match('^%.%.%.[ \t]*$') then break end
+    if raw:match('%S') and not raw:match('^%s*#') then
+      local indent = #raw:match('^%s*')
+      if indent == 0 then
+        in_ws = raw:match('^writing%-systems%s*:%s*$') ~= nil
+        child_indent = -1
+      elseif in_ws then
+        if child_indent < 0 then child_indent = indent end
+        if indent == child_indent then
+          local key, rest = raw:match('^%s*"([^"]*)"%s*:%s*(.*)$')
+          if not key then key, rest = raw:match("^%s*'([^']*)'%s*:%s*(.*)$") end
+          if not key then key, rest = raw:match('^%s*([^:%s][^:]-)%s*:%s*(.*)$') end
+          if key then
+            tag = key
+            if rest:match('^{.*}%s*$') then
+              local v = rest:match('[{,]%s*keyboard%s*:%s*("[^"]*")') or rest:match("[{,]%s*keyboard%s*:%s*('[^']*')")
+                or rest:match('[{,]%s*keyboard%s*:%s*([^,}]*)')
+              if v and unquote(v) ~= '' then out[#out + 1] = { tag = tag, value = unquote(v), line = i } end
+            end
+          end
+        elseif indent > child_indent then
+          local v = raw:match('^%s*keyboard%s*:%s*(.*)$')
+          if v and unquote(v) ~= '' then out[#out + 1] = { tag = tag, value = unquote(v), line = i } end
+        end
+      end
+    end
+  end
+  return out
+end
+
 local function read_meta(meta)
   ctx.vernacular = meta_str(meta.vernacular)
   ctx.analysis = meta_str(meta.analysis)
@@ -66,6 +135,15 @@ local function read_meta(meta)
         keyboard = meta_str(props.keyboard),
         direction = meta_str(props.direction),
       }
+    end
+  end
+  local lines = source_lines()
+  if lines then
+    for _, k in ipairs(scan_keyboards(lines)) do
+      if not valid_keyboard(k.value) then
+        report('warning', 'fwmd.ws.bad-keyboard', k.line,
+          'keyboard of ' .. k.tag .. ' is not keyman:<id> or system:<layout>: ' .. k.value)
+      end
     end
   end
   local v = meta_str(meta.fwmd)
