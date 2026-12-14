@@ -1,6 +1,6 @@
 # 0004. Interlinear gloss: a fenced block with tier markers
 
-Status: accepted (draft, 2026-12-14); sub-examples PROPOSED
+Status: accepted (draft, 2026-12-14); revised 2026-12-14 with the owner's round-2 decisions
 
 ## Context
 
@@ -19,6 +19,22 @@ Option A: a fenced code block with class `gloss`, an optional `#id`, and Toolbox
 ```
 ````
 
+Tiers (owner decision, 2026-12-14) map to FlexText items:
+
+| Marker | FlexText |
+|---|---|
+| `tx` | word `txt` |
+| `mb` | morph `txt` |
+| `ge` | `gls` |
+| `ps` | `pos` |
+| `lt` | `lit` |
+| `ft` | phrase `ft` |
+| `nt` | `note` |
+
+A tier with no language suffix takes the default for its type: `tx` and `mb` the vernacular, the others the analysis language. It is an error only when the front matter has no such default.
+
+Sub-examples (owner decision, 2026-12-14): a `::: {.example #id}` div groups gloss fences; the group has the number and its members are lettered `a`, `b`, ... Details are in spec R-L2-10.
+
 Alignment follows Leipzig rule 2: morpheme and gloss counts match, counted by hyphens and spaces. Numbering is by the renderer; references are plain links `[(1)](#ex-palit)` that it renumbers. The block stays readable in any viewer and is one unit for an AI author to write.
 
 ## Rejected
@@ -29,5 +45,6 @@ Alignment follows Leipzig rule 2: morpheme and gloss counts match, counted by hy
 
 ## Consequences
 
-- Tier languages are explicit and checkable. A missing suffix is an error; the renderer falls back to the vernacular (tx, mb) or analysis (ge, ft, lt, nt).
+- Tier languages are checkable. A missing suffix takes the type's default and is an error only without one; an invalid tag is `fwmd.lang.invalid-tag` and renders with no `lang`.
+- An invalid gloss takes no example number.
 - Code blocks are not parsed for inline markup; glosses cannot contain spans. Per-word `lang` is not possible inside a tier.

@@ -59,3 +59,14 @@ Linguistic analysis written in Markdown as a first-class citizen: text in any mi
 
 ## Evidence files (scratchpad /tmp/claude-1000/s/602434382540/scratchpad/)
 fwmd-local-survey.md, myst-ecosystem.md, myst-ecosystem-2.md, myst-spike/REPORT.md, mystmd-lsp-assess/REPORT.md, myst-plugins-survey.md, pandoc-eval/REPORT.md, parsers-igt-survey.md, cmx-eval/REPORT.md + matrix.md, pt10-names.md, prior-ling-md.md
+
+## Owner decisions, round 2 (2026-12-14)
+
+These change or settle items above. Spec rules and fixtures are named so each can be found.
+
+14. Tiers: `tx`, `mb`, `ge`, `ps`, `lt`, `ft`, `nt`, mapped to FlexText as word `txt`, morph `txt`, `gls`, `pos`, `lit`, phrase `ft`, `note`. Table in spec L2 and ADR 0004; fixture `l2-gloss-tiers`. (Settles the `lt`/`nt` question; adds `ps`.)
+15. A tier with no language suffix takes the default for its type: `tx` and `mb` the vernacular, `ge`, `ps`, `lt`, `ft`, `nt` the analysis language. Error (`fwmd.gloss.missing-lang`) only when the front matter has no such default. Spec R-L2-3; fixtures `l2-gloss-default-lang`, `l2-check-gloss-no-default`. (Replaces "missing tag is an error".)
+16. `dir` is always written when the direction is known, `ltr` and `rtl`. Spec R-L1-8; fixtures `l1-rtl-script-default`, `l1-font-by-script`. (Replaces "only rtl, or stated in front matter"; amends decision 5.)
+17. The front matter key names (`writing-systems`, `direction`, LDML-style) stay. Motif follows (sillsdev/motif#1598). Motif issues #1597-#1600 are in `tracking/upstream.md`.
+18. Sub-examples (`.example` div, lettered members) are accepted and normative, implemented in both implementations. Spec R-L2-10; fixtures `l2-example-group`, `l2-check-example-empty`, `l2-check-example-invalid-member`. (Settles the open question in decision 6.)
+19. Licence: not chosen yet. No LICENSE file; `package.json` says `UNLICENSED` and `private: true` until the owner chooses.

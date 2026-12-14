@@ -21,6 +21,8 @@ Extensions on: attributes, bracketed_spans, fenced_divs, pipe_tables, yaml_metad
 - R-L0-3: uses no line blocks, table captions, definition lists or implicit figures, and does not rely on smart punctuation or on spaces at span edges. (`l0-plain`)
 - R-L0-4: puts table language on a wrapping div, plus spans inside cells. (`l1-table-lang`)
 
+R-L0-1 to R-L0-3 are rules for authors. No diagnostic detects a violation of them, and their fixtures show well-formed input only. R-L0-4 is checked only by the render fixture.
+
 A file that uses none of the rest of this spec is L0 and reads as ordinary Markdown. Unknown viewers show FWMD constructs as literal text.
 
 ## L1. Language and writing systems
@@ -32,10 +34,12 @@ A file that uses none of the rest of this spec is L0 and reads as ordinary Markd
 | `fwmd: 1` | Format version. Any other value is `fwmd.version.unsupported`. |
 | `vernacular:` | BCP 47 tag that `.v` stands for. |
 | `analysis:` | BCP 47 tag that `.a` stands for. |
-| `writing-systems:` | Map from tag to `{name, font, keyboard, direction}`; `direction` is `ltr` or `rtl`. Names follow LDML / WritingSystemDefinition. |
+| `writing-systems:` | Map from tag to `{name, font, keyboard, direction}`; `direction` is `ltr` or `rtl`. Names follow LDML / WritingSystemDefinition. Keys are matched case-insensitively. |
 | `writing-systems-dir:` | Directory of LDML files (resolution step 2). Not yet implemented. |
 
 Unmarked text is in no declared language. The front matter is written by Motif's export; an AI author writes only `lang=`.
+
+The key names above (`writing-systems`, `direction`, LDML-style) are fixed by owner decision (2026-12-14). Motif follows them (sillsdev/motif#1598), not the other way round.
 
 **Spans and divs.** `[text]{lang=seh}` and `::: {lang=ar dir=rtl}`. `lang` is a BCP 47 tag; `dir` is `ltr` or `rtl`.
 
@@ -44,20 +48,38 @@ Unmarked text is in no declared language. The front matter is written by Motif's
 - R-L1-3: `.v` and `.a` on a span or div mean the front matter's `vernacular` and `analysis`; the class is replaced by `lang`. (`l1-v-a-defaults`)
 - R-L1-4: `.v` without `vernacular` is `fwmd.lang.no-vernacular`; `.a` without `analysis` is `fwmd.lang.no-analysis`. The element is left unchanged. (`l1-check-no-vernacular`)
 - R-L1-5: `.v` or `.a` together with `lang=`, or `.v` with `.a`, is `fwmd.lang.duplicate`. (`l1-check-duplicate-lang`)
-- R-L1-6: If `writing-systems` exists and a tag is neither listed nor the vernacular or analysis, the checker warns `fwmd.ws.undeclared`. (`l1-check-undeclared-ws`)
+- R-L1-6: If `writing-systems` exists and a tag is neither listed nor the vernacular or analysis, the checker warns `fwmd.ws.undeclared`. The same test applies to the tag of a gloss tier (R-L2-11). (`l1-check-undeclared-ws`, `l2-check-gloss-undeclared-ws`)
+- R-L1-11: BCP 47 tags are compared case-insensitively: against front matter keys, `vernacular`, `analysis`, and each other. The tag is written to the output as the author wrote it. (`l1-case-insensitive-tag`)
 - `ws=` from earlier Motif drafts is not accepted and has no alias.
 
 **Writing-system resolution.** For each of name, font, direction and keyboard, the first match wins: (1) front matter `writing-systems:`; (2) project LDML; (3) SIL langtags.json; (4) script defaults. A `dir` written on the element beats all of these.
 
-- R-L1-7: Front matter wins over defaults. (`l1-resolution-front-matter-wins`, `l1-fm-font`)
-- R-L1-8: With no front matter entry, direction comes from the script: an explicit script subtag (`und-Arab` is rtl, `ar-Latn` is ltr), else the language (`he`, `fa`, `ar`, ... are rtl). `dir` is written only when it is rtl or the front matter states it. (`l1-rtl-script-default`)
+**Implemented: steps 1 and 4 only.** Step 2 (LDML) and step 3 (langtags.json) are specified here but not implemented in either implementation; nothing reads `writing-systems-dir:`. Step 4 covers direction and font; it has no keyboard.
+
+Step 4 uses a built-in table. The script is the explicit script subtag of the tag (`ar-Latn` is Latn) or, when there is none, the script of the language for these languages only: `ar fa ur ps sd ug ckb` Arab; `he iw yi` Hebr; `dv` Thaa; `syr arc` Syrc. A tag with no script subtag and a language not in this list has no known script, hence no known direction and no default font (`seh`, `en`).
+
+| Script | Direction | Default font |
+|---|---|---|
+| Arab | rtl | Scheherazade New |
+| Hebr | rtl | Ezra SIL |
+| Ethi | ltr | Abyssinica SIL |
+| Deva | ltr | Annapurna SIL |
+| Latn | ltr | Charis SIL |
+| Cyrl | ltr | Charis SIL |
+| other rtl scripts (Syrc, Thaa, Nkoo, Adlm, Rohg, Mand, Samr) | rtl | none |
+| any other script | ltr | none |
+
+The variant `fonipa` (IPA) gives the font Doulos SIL, and the direction ltr when no script is known. It beats the script's font.
+
+- R-L1-7: Front matter wins over defaults, per property: a front matter entry with only `direction` still gets the script's font. (`l1-resolution-front-matter-wins`, `l1-fm-font`)
+- R-L1-8: `dir` is written whenever the direction is known, both `ltr` and `rtl`: from front matter, else from the table above. It is not written when the direction is unknown. (`l1-rtl-script-default`, `l1-font-by-script`)
 - R-L1-9: An explicit `dir=` on the element wins. (`l1-explicit-dir-wins`)
-- R-L1-10: The font is written as `style="font-family: 'Name'"` in HTML; in LaTeX, tags babel does not know, or with a font, get a switch `{\fwmdswitch{tag} ...}` that the filter defines with fontspec. (`l1-fm-font`, LaTeX smoke test)
-- A difference between front matter and LDML is reported as info, never an error. Steps 2 and 3 are not implemented in this draft.
+- R-L1-10: The font is written as `style="font-family: 'Name'"` in HTML. In LaTeX, a tag with a font, or one babel does not know, gets a switch `{\fwmdswitch{tag} ...}` that the filter defines with fontspec; the filter also emits `\usepackage{fontspec}`, and `\usepackage{gb4e}` when there is an example, through `header-includes`. The LaTeX output needs xelatex or lualatex and is **not compiled** by the test suite or by the authors of this draft (no TeX in the environment); only its text is checked. (`l1-fm-font`, `test_latex_smoke`, `test_latex_group_and_script_fonts`)
+- A difference between front matter and LDML is reported as info, never an error; with step 2 unimplemented, that info is never emitted.
 
 ## L2. Glossed examples
 
-A fenced code block with class `gloss` and an optional `#id`. Each line is a tier: a backslash, a two-letter marker, `-` and a BCP 47 tag, whitespace, then the text.
+A fenced code block with class `gloss` and an optional `#id`. Each line is a tier: a backslash, a two-letter marker, optionally `-` and a BCP 47 tag, whitespace, then the text.
 
 ````
 ```{.gloss #ex-palit}
@@ -68,19 +90,33 @@ A fenced code block with class `gloss` and an optional `#id`. Each line is a tie
 ```
 ````
 
-Tier marker: `^\\(tx|mb|ge|ft|lt|nt)(-<BCP 47>)?[ \t]+(.*)$`. Markers map to FlexText items: `tx` word text, `mb` morph text, `ge` morph gloss, `ft` free translation, `lt` literal translation, `nt` note.
+Tier line: `^\\([A-Za-z]{2})(-<tag>)?[ \t]+(.*)$`, where `<tag>` is any run of non-space characters. The marker is any two letters; only the seven below are tiers, and any other two-letter marker is `fwmd.gloss.unknown-tier`.
 
-- R-L2-1: `tx` is required; `tx`, `mb`, `ge` appear at most once; `ft`, `lt`, `nt` may repeat with different tags. Blank lines are ignored. (`l2-gloss-basic`, `l2-gloss-no-morphemes`)
-- R-L2-2: A line that does not start with a marker is `fwmd.gloss.bad-line`; an unknown marker is `fwmd.gloss.unknown-tier`; a repeated tier is `fwmd.gloss.duplicate-tier`; no `tx` is `fwmd.gloss.missing-tx`; `mb` without `ge` (or the reverse) is `fwmd.gloss.missing-tier`. (`l2-check-gloss-bad-line`)
-- R-L2-3: A tier without a tag is `fwmd.gloss.missing-lang`; it still renders, using the vernacular for `tx`/`mb` and the analysis for the others. (`l2-check-gloss-missing-lang`)
-- R-L2-4: Alignment (Leipzig rule 2). Split `mb` and `ge` on whitespace. A token ending in `-` or `=`, or followed by a token starting with one, joins the same word; inside a token `-` and `=` separate morphemes, so `nda-pa-lit-a` and `nda- pa- lit -a` mean the same. The number of words in `tx`, `mb` and `ge` must be equal, and each word's morpheme counts in `mb` and `ge` must match. Otherwise `fwmd.gloss.misaligned`, reported on the offending line. (`l2-gloss-multiword`, `l2-check-gloss-misaligned`)
-- R-L2-5: A structurally invalid gloss renders as `<pre class="gloss-invalid">` with its text. (`l2-check-gloss-misaligned`)
-- R-L2-6: Rendering: one table per example, one column per morpheme; `tx` cells span their word's morphemes; `ft`, `lt`, `nt` span all columns; every cell has the tier's `lang`, `dir` and font. Right-to-left tiers are marked `dir="rtl"`. (`l2-gloss-basic`, `l2-gloss-rtl`, `l2-gloss-fm-font`)
-- R-L2-7: Numbering. Every gloss block, in document order, is numbered from 1 and shown as `(n)`. An `id` is unique (`fwmd.gloss.duplicate-id`, `l2-check-duplicate-id`).
-- R-L2-8: A link `[(n)](#id)` to a gloss id has its text replaced by the current number; the written text is free. A `(n)`-shaped link to an unknown id is `fwmd.ref.unknown`. (`l2-gloss-two-examples-ref`, `l2-check-ref-unknown`)
-- R-L2-9: LaTeX output is a gb4e `exe` environment with `\gll` and `\trans`; references become `\ref{id}`. (LaTeX smoke test)
+**Tiers and FlexText.** Each tier maps to a FlexText interlinear item.
 
-**Sub-examples (PROPOSED, not implemented).** A div with class `example` and an id groups gloss fences; its number is `n` and its members are lettered `na`, `nb`, ... in order. Members keep their own ids, and `[(2b)](#ex-member)` is renumbered to the letter form. Pandoc-ling's `a.` labels are not used. Open: whether a bare gloss inside such a div is allowed without an id.
+| Marker | Tier | FlexText item | Level | Default language | Count |
+|---|---|---|---|---|---|
+| `tx` | word text | `txt` on a word | word | vernacular | once, required |
+| `mb` | morph text | `txt` on a morph | morpheme | vernacular | once; with `ge` |
+| `ge` | morph gloss | `gls` | morpheme | analysis | once; with `mb` |
+| `ps` | part of speech | `pos` | word | analysis | once |
+| `lt` | literal translation | `lit` | phrase | analysis | repeatable, per tag |
+| `ft` | free translation | `ft` | phrase | analysis | repeatable, per tag |
+| `nt` | note | `note` | phrase | analysis | repeatable, per tag |
+
+A tier with no language suffix takes the default for its type (R-L2-3): the front matter's `vernacular` for `tx` and `mb`, its `analysis` for the rest.
+
+- R-L2-1: `tx` is required; `tx`, `mb`, `ge`, `ps` appear at most once; `ft`, `lt`, `nt` may repeat with different tags. Blank lines are ignored. (`l2-gloss-basic`, `l2-gloss-no-morphemes`, `l2-gloss-tiers`)
+- R-L2-2: A line that does not start with a marker is `fwmd.gloss.bad-line`; an unknown marker is `fwmd.gloss.unknown-tier`; a repeated tier (the same marker, and for `ft`/`lt`/`nt` the same tag compared case-insensitively) is `fwmd.gloss.duplicate-tier`; no `tx` is `fwmd.gloss.missing-tx`; `mb` without `ge` (or the reverse) is `fwmd.gloss.missing-tier`. All are errors and make the gloss invalid (R-L2-5). (`l2-check-gloss-bad-line`, `l2-check-gloss-unknown-tier`, `l2-check-gloss-duplicate-tier`, `l2-check-gloss-missing-tx`, `l2-check-gloss-missing-tier`)
+- R-L2-3: A tier without a tag takes the default language for its type. This is an error, `fwmd.gloss.missing-lang`, only when the front matter has no such default (no `vernacular` for `tx`/`mb`, no `analysis` for the others); that tier is then rendered with no `lang`. (`l2-gloss-default-lang`, `l2-check-gloss-no-default`)
+- R-L2-4: Alignment (Leipzig rule 2). Split `mb` and `ge` on whitespace. A token ending in `-` or `=`, or followed by a token starting with one, joins the same word; inside a token `-` and `=` separate morphemes, so `nda-pa-lit-a` and `nda- pa- lit -a` mean the same. The number of words in `tx`, `mb` and `ge` must be equal, and each word's morpheme counts in `mb` and `ge` must match. `ps` splits on whitespace only, and its word count must equal `tx`'s. Otherwise `fwmd.gloss.misaligned`, reported on the offending line. (`l2-gloss-multiword`, `l2-check-gloss-misaligned`, `l2-check-gloss-ps-misaligned`)
+- R-L2-5: A structurally invalid gloss renders as `<pre class="gloss-invalid">` with its text exactly as written, line breaks included. (`l2-check-gloss-misaligned`)
+- R-L2-6: Rendering: one table per example, one column per morpheme; `tx` and `ps` cells span their word's morphemes; `ft`, `lt`, `nt` span all columns; every cell has the tier's `lang`, `dir` and font. Right-to-left tiers are marked `dir="rtl"`. (`l2-gloss-basic`, `l2-gloss-rtl`, `l2-gloss-fm-font`)
+- R-L2-7: Numbering. Every valid gloss block outside a group, in document order, is numbered from 1 and shown as `(n)`. An invalid gloss (R-L2-5) takes no number and nothing refers to it; the next valid example takes the next number. An `id` is unique across glosses and example groups (`fwmd.gloss.duplicate-id`, `l2-check-duplicate-id`). (`l2-check-gloss-invalid-no-number`)
+- R-L2-8: A link `[(n)](#id)` to a gloss or group id has its text replaced by the current number (`(2)`, or `(2b)` for a member); the written text is free. A link whose text looks like `(2)` or `(2b)` to an unknown id is `fwmd.ref.unknown`. (`l2-gloss-two-examples-ref`, `l2-check-ref-unknown`, `l2-example-group`)
+- R-L2-9: LaTeX output is a gb4e `exe` environment with `\gll` and `\trans`; references become `\ref{id}`; the filter adds `\usepackage{gb4e}` through `header-includes` (see R-L1-10 for the compile status). (`test_latex_smoke`)
+- R-L2-10: Sub-examples (normative). A div with class `example` groups gloss fences: `::: {.example #ex-group}`. The group takes the number `n`; its valid gloss members, which are its direct children, are lettered `a`, `b`, ... in order (`aa` after `z`). A member keeps its own optional `id`, and a bare member without `id` is allowed. `[(2b)](#ex-b)` is renumbered to the letter form, and a link to the group id gives `(2)`. An invalid member takes no letter, and a group with no valid member takes no number. A group with no gloss child is `fwmd.example.empty`. Other content in the group is kept as it is. HTML: a `div.example#id` holding `span.example-number` `(n)`, then one `div.example-member` per member holding `span.example-letter` `a.` and the table. LaTeX: `exe`, `\ex`, an `xlist` of `\ex` members. (`l2-example-group`, `l2-check-example-empty`, `l2-check-example-invalid-member`)
+- R-L2-11: The language tag of a gloss tier is checked like any other. A tier tag that is not BCP 47 is `fwmd.lang.invalid-tag` (error) and the tier is rendered with no `lang` attribute, and no default is substituted. A well-formed tag not declared under `writing-systems` is `fwmd.ws.undeclared` (warning). (`l2-check-gloss-bad-tier-tag`, `l2-check-gloss-undeclared-ws`)
 
 ## L3. FieldWorks references
 
@@ -90,15 +126,37 @@ Ported from Motif's FieldWorks Markdown spec (`textediting/docs/formats/fieldwor
 See [palit](/lexicon/palit(2)){.name guid=7d2c9a10-3e4f-4a5b-8c6d-7e8f9a0b1c2d}.
 ```
 
-- R-L3-1: Top folders are `lexicon`, `texts`, `grammar`, `notebook`, `lists`, `reversals`, `objects` and `files`. A homograph number is in parentheses (`palit(2)`); siblings with one name get eight GUID digits. (`l3-link-path`)
+- R-L3-1: Top folders are `lexicon`, `texts`, `grammar`, `notebook`, `lists`, `reversals`, `objects` and `files`. A homograph number is in parentheses (`palit(2)`); siblings with one name get eight GUID digits. (`l3-link-path`, `l3-link-path-forms`)
 - R-L3-2: `/objects/<guid>` addresses any object by identity. `.name` says the link text follows the target's name. A glossed example elsewhere is a link to a text segment with class `.example` and `guid=`. (`l3-link-object-alias`)
-- R-L3-3: A `guid=` value, and the tail of an `/objects/` path, must be a GUID, else `fwmd.link.bad-guid`. (`l3-check-bad-guid`)
+- R-L3-3: A `guid=` value, and the tail of an `/objects/` path, must be a GUID, else `fwmd.link.bad-guid`. (`l3-check-bad-guid`, `l3-check-bad-guid-objects`)
 - R-L3-4: In HTML, attributes that are not HTML5 are written with a `data-` prefix (`guid` becomes `data-guid`), as Pandoc does. (`l3-link-path`)
 - Not specified here: the five link forms (root path, file-relative, `silfw://`, `motif://`, alias), stored `url=`, tools, fragments, and queries. They stay in Motif's spec until a second consumer needs them.
 
 ## Check mode
 
 `pandoc -f <dialect>+sourcepos -L filters/fwmd.lua -M fwmd-check=true -t native -o /dev/null file.md` writes one JSON object per line to stderr, `{"severity","code","line","message"}`, sorted by line, and exits 1 if any has severity `error`. Severities: `error`, `warning`, `info`. Lines are 1-based lines of the file, front matter included.
+
+| Code | Severity | Fixture |
+|---|---|---|
+| `fwmd.version.unsupported` | error | `l1-check-version-unsupported` |
+| `fwmd.lang.invalid-tag` | error | `l1-check-bad-tag`, `l2-check-gloss-bad-tier-tag` |
+| `fwmd.lang.no-vernacular` | error | `l1-check-no-vernacular` |
+| `fwmd.lang.no-analysis` | error | `l1-check-no-analysis` |
+| `fwmd.lang.duplicate` | error | `l1-check-duplicate-lang` |
+| `fwmd.ws.undeclared` | warning | `l1-check-undeclared-ws`, `l2-check-gloss-undeclared-ws` |
+| `fwmd.gloss.bad-line` | error | `l2-check-gloss-bad-line` |
+| `fwmd.gloss.unknown-tier` | error | `l2-check-gloss-unknown-tier` |
+| `fwmd.gloss.duplicate-tier` | error | `l2-check-gloss-duplicate-tier` |
+| `fwmd.gloss.missing-tx` | error | `l2-check-gloss-missing-tx` |
+| `fwmd.gloss.missing-tier` | error | `l2-check-gloss-missing-tier` |
+| `fwmd.gloss.missing-lang` | error | `l2-check-gloss-no-default` |
+| `fwmd.gloss.misaligned` | error | `l2-check-gloss-misaligned`, `l2-check-gloss-ps-misaligned` |
+| `fwmd.gloss.duplicate-id` | error | `l2-check-duplicate-id` |
+| `fwmd.example.empty` | error | `l2-check-example-empty` |
+| `fwmd.ref.unknown` | error | `l2-check-ref-unknown` |
+| `fwmd.link.bad-guid` | error | `l3-check-bad-guid`, `l3-check-bad-guid-objects` |
+
+No code has severity `info` yet (see R-L1-10). Check mode exists only in `fwmd.lua`; `markdown-it-fwmd` renders and has no checker, so "both implementations" in this spec means render only.
 
 ## Conformance
 
