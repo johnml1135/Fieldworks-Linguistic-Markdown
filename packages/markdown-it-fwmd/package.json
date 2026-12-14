@@ -10,8 +10,7 @@
     "LICENSE"
   ],
   "bin": {
-    "fwmd-html": "dist/cli.js",
-    "fwmd-it": "dist/cli.js"
+    "fwmd-html": "dist/cli.js"
   },
   "scripts": {
     "build": "tsc",
