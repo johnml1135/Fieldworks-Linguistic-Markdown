@@ -4,13 +4,34 @@
   "description": "markdown-it plugin for FieldWorks Linguistic Markdown (FWMD)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "bin": {
-    "fwmd-html": "dist/cli.js"
+    "fwmd-html": "dist/cli.js",
+    "fwmd-it": "dist/cli.js"
   },
   "scripts": {
     "build": "tsc",
-    "test": "tsc && node --test test/*.test.js"
+    "test": "tsc && node --test test/*.test.js",
+    "prepublishOnly": "npm run build && npm test"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/johnml1135/Fieldworks-Linguistic-Markdown.git",
+    "directory": "packages/markdown-it-fwmd"
+  },
+  "homepage": "https://github.com/johnml1135/Fieldworks-Linguistic-Markdown#readme",
+  "keywords": [
+    "markdown-it",
+    "markdown-it-plugin",
+    "linguistics",
+    "interlinear",
+    "bcp47",
+    "fieldworks"
+  ],
   "license": "MIT",
   "dependencies": {
     "markdown-it": "^14.1.0",
