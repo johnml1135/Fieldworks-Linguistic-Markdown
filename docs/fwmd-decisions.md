@@ -1,0 +1,61 @@
+# FieldWorks Linguistic Markdown (FWMD): owner decisions, 2026-12-14
+
+Repo: github.com/johnml1135/Fieldworks-Linguistic-Markdown (empty at start).
+
+## Core ADR (the reason this exists)
+Linguistic analysis written in Markdown as a first-class citizen: text in any mix of languages, each with its own writing system (BCP 47 tag; font, direction, Keyman keyboard), plus interlinear glossed examples. Files must render, edit, and copy/paste everywhere. The first customer is AI writing grammar guides and analysis for the Motif CLI. Files must be checkable by a parser and renderable anywhere: Motif, VS Code (Vern), Paratext 10 Studio, GitHub, journals.
+
+## Decisions
+1. Authority: FieldWorks' data model, then Motif. Pandoc defines syntax; FieldWorks and Motif define meaning.
+2. Dialect: Pandoc `commonmark_x-smart-emoji-alerts-tex_math_dollars-definition_lists-task_lists-implicit_header_references`.
+   On: attributes, bracketed_spans, fenced_divs, pipe_tables, yaml_metadata_block, footnotes, raw_html, raw_attribute, superscript, subscript, strikeout.
+   Evidence: scratchpad/cmx-eval/REPORT.md and matrix.md.
+3. Portable subset rules:
+   - bare attribute values only (no quotes, escapes, spaces); no space before `{`
+   - blank line before and after every `:::`
+   - no line blocks, table captions, definition lists, or implicit figures
+   - no reliance on smart punctuation or on spaces at span edges
+   - table language goes on a wrapping div, plus spans inside cells
+4. Language: `[x]{lang=<BCP 47>}` and `::: {lang=.. dir=..}`.
+   - `.v` = the default vernacular, `.a` = the default analysis language (both from front matter).
+   - `ws=` from Motif's old profile is renamed `lang=`, with no alias (owner no-legacy rule).
+5. Writing-system resolution, per property (name, font, direction, keyboard), first match wins:
+   (1) front matter `writing-systems:`, which WINS (owner) → (2) project LDML (`writing-systems-dir:` or the Motif/FieldWorks project) → (3) SIL langtags.json (script/region → direction) → (4) script defaults (direction from the Unicode script; font by script; no keyboard).
+   - The checker reports a difference between front matter and project LDML as info only; front matter still wins.
+   - AI authors write only `lang=`; Motif's export fills in the front matter.
+   - Field names follow LDML / SIL WritingSystemDefinition terms.
+   Front matter keys: `fwmd: 1`, `vernacular:`, `analysis:`, `writing-systems: {tag: {name, font, keyboard, direction}}`, `writing-systems-dir:`.
+6. Interlinear: option A, a fenced code block with class `gloss`, an optional `#id`, and Toolbox/Scription-style tier markers, each with a BCP 47 suffix:
+   ````
+   ```{.gloss #ex-palit}
+   \tx-seh  ndapalita
+   \mb-seh  nda-  pa-   lit  -a
+   \ge-en   1SG-  PST-  buy  -FV
+   \ft-en   'I bought (it).'
+   ```
+   ````
+   - Tiers map to FlexText items (word txt, morph txt, gls, phrase ft).
+   - Alignment check uses Leipzig rule 2: morpheme and gloss counts match, by hyphens and spaces.
+   - Numbering: the filter numbers examples; references are plain links `[(1)](#ex-palit)` that the renderer renumbers.
+   - Sub-examples: open question, propose a design.
+   - Inspiration: pandoc-ling (layouts), Scription (per-tier tags), Toolbox markers.
+7. Converter: Pandoc (native binary, or pandoc-wasm in the browser) plus OUR ONE Lua filter. Upstream PRs for Pandoc writer gaps:
+   - LaTeX drops tags it doesn't know;
+   - ODT and Typst keep only the primary subtag;
+   - JATS and ODT drop `dir`.
+8. Checker: the same Lua filter in check mode, run with `-f commonmark_x+sourcepos`; it gives line-numbered errors for AI authors.
+9. Ownership:
+   - Motif owns FieldWorks rich text ↔ Markdown (already written, Markdig + its extension), and Markdown ↔ FieldWorks HTML.
+   - Vern owns the editor GUI and keyboard switching; Paratext 10 Studio gets Vern's editor as an extension.
+   - FieldWorks back-mapping comes later.
+10. Conformance levels: L0 plain CommonMark readable; L1 language spans and divs + writing systems; L2 gloss/interlinear + example numbering; L3 FieldWorks references (`/objects/<guid>`, `/lexicon/..`, `/texts/..`) and queries.
+11. MyST is the long game: a MEP for `lang`/`dir` and Pandoc-style attributes. Progress is tracked as mystmd's pass rate on the shared fixtures.
+12. Minimal plugins (owner): only TWO pieces of rendering code that FWMD owns:
+    - `fwmd.lua`, one Pandoc Lua filter that renders and checks;
+    - `markdown-it-fwmd`, one markdown-it plugin (TypeScript) on top of the existing markdown-it-attrs + markdown-it-bracketed-spans.
+    Everything else must argue for its existence. Python is used only for the test runner.
+    Dropped: Rust core, mystmd plugins, executable plugins, Pandoc JSON filters, pandoc-ling as a dependency, a separate fenced-divs plugin (markdown-it-fwmd parses `:::{...}` itself, or we PR upstream).
+13. One set of test cases (data) runs against every implementation through a pytest runner. Pandoc `commonmark_x` is the syntax reference; expected FWMD semantics come from FieldWorks/Motif.
+
+## Evidence files (scratchpad /tmp/claude-1000/s/602434382540/scratchpad/)
+fwmd-local-survey.md, myst-ecosystem.md, myst-ecosystem-2.md, myst-spike/REPORT.md, mystmd-lsp-assess/REPORT.md, myst-plugins-survey.md, pandoc-eval/REPORT.md, parsers-igt-survey.md, cmx-eval/REPORT.md + matrix.md, pt10-names.md, prior-ling-md.md
