@@ -41,13 +41,15 @@ def test_render(case, impl):
 @pytest.mark.parametrize("checker", sorted(CHECKERS))
 @pytest.mark.parametrize("case", [c for c in IDS if (FIX / c / "expected-errors.json").exists()])
 def test_check(case, checker):
-    """Code, severity and line must match exactly; message text and column are not compared."""
+    """Code, severity and line must match exactly, and so must column and endColumn where the fixture gives
+    them. Message text is not compared."""
     st = status_of(case, "check-" + checker)
     if st == "untested":
         pytest.skip("not yet evaluated")
     expected = json.loads((FIX / case / "expected-errors.json").read_text())
-    expected = [{k: d[k] for k in ("severity", "code", "line")} for d in expected]
     actual = CHECKERS[checker](FIX / case / "input.md")
+    # a column the fixture does not give is not compared
+    actual = [{k: v for k, v in a.items() if k in e} for a, e in zip(actual, expected)] + actual[len(expected):]
     if st == "xfail":
         assert actual != expected, "xfail case now passes: update fixtures/status.yaml"
         pytest.xfail("known gap")

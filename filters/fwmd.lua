@@ -25,9 +25,17 @@ local function json_str(s)
   return '"' .. s .. '"'
 end
 
-local function report(severity, code, line, message)
+-- `at` (optional) is where the offending token is: { line, col, endcol } with col 0-based and endcol just past
+-- the token, both in UTF-16 code units. The diagnostic then has that line, and column and endColumn (1-based).
+local function report(severity, code, line, message, at)
   if quiet then return end
-  diagnostics[#diagnostics + 1] = { seq = #diagnostics, severity = severity, code = code, line = line or 1, message = message }
+  local d = { seq = #diagnostics, severity = severity, code = code, line = line or 1, message = message }
+  if at then
+    d.line = at.line
+    d.column = at.col + 1
+    d.endcolumn = at.endcol + 1
+  end
+  diagnostics[#diagnostics + 1] = d
 end
 
 -- The input file's lines (CR removed), for columns and front matter lines. nil when the input is not a
@@ -56,6 +64,112 @@ local function pos_of(el)
   local l, c = dp:match('^.*@(%d+):(%d+)%-%d+:%d+')
   if l then return tonumber(l), tonumber(c) end
   return nil
+end
+
+-- "path@10:6-10:23" -> 10, 6, 10, 23 (the first range). Columns are code points, a tab moves to the next
+-- multiple of 4 plus 1 (commonmark-hs), so they are not byte or UTF-16 offsets.
+local function range_of(el)
+  local dp = el.attributes and el.attributes['data-pos']
+  if not dp then return nil end
+  local l1, c1, l2, c2 = dp:match('^.*@(%d+):(%d+)%-(%d+):(%d+)')
+  if not l1 then l1, c1, l2, c2 = dp:match('^(%d+):(%d+)%-(%d+):(%d+)') end
+  if l1 then return tonumber(l1), tonumber(c1), tonumber(l2), tonumber(c2) end
+  return nil
+end
+
+-- 1-based byte index in text of the character at pandoc column col (1-based). #text + 1 when past the end.
+local function byte_of(text, col)
+  local c = 1
+  for p, cp in utf8.codes(text, true) do
+    if c >= col then return p end
+    if cp == 9 then c = c + 4 - ((c - 1) % 4) else c = c + 1 end
+  end
+  return #text + 1
+end
+
+-- UTF-16 code units in the first n bytes of text (n may be 0).
+local function u16_len(text, n)
+  local units = 0
+  for _, cp in utf8.codes(text:sub(1, n), true) do units = units + (cp >= 0x10000 and 2 or 1) end
+  return units
+end
+
+-- A token of one source line, bytes [b1, b2) (1-based, b2 exclusive), as a position for report().
+local function at_bytes(line, b1, b2)
+  local lines = source_lines()
+  local text = lines and lines[line]
+  if not text then return nil end
+  return { line = line, col = u16_len(text, b1 - 1), endcol = u16_len(text, b2 - 1) }
+end
+
+-- Attribute block `{...}` at text[open] == '{' (a well-formed one, as in markdown-it-fwmd's locate.ts):
+-- returns { open, close (just after the }), toks = { { kind, name, s, e, vs, ve, value } } } with byte indices
+-- into text, or nil. Tokens: #id, .class, key=value (value bare or in double quotes).
+local function block_at(text, open)
+  if text:sub(open, open) ~= '{' then return nil end
+  local close = text:find('}', open, true)
+  if not close or text:sub(open, close):find('\n', 1, true) then return nil end
+  local toks = {}
+  local i = open + 1
+  while i < close do
+    if text:sub(i, i):match('%s') then
+      i = i + 1
+    else
+      local s = i
+      while i < close and not text:sub(i, i):match('%s') do
+        if text:sub(i, i) == '"' then
+          local q = text:find('"', i + 1, true)
+          if not q or q > close then return nil end
+          i = q
+        end
+        i = i + 1
+      end
+      local t = text:sub(s, i - 1)
+      local c1 = t:sub(1, 1)
+      if c1 == '#' and #t > 1 and not t:find('[%s}]') then
+        toks[#toks + 1] = { kind = 'id', name = t:sub(2), s = s, e = i }
+      elseif c1 == '.' and #t > 1 then
+        toks[#toks + 1] = { kind = 'class', name = t:sub(2), s = s, e = i }
+      else
+        local key, val = t:match('^([^%s=}"\']+)=(.+)$')
+        if not key then return nil end
+        local vs = s + #key + 1
+        local ve = i
+        if val:sub(1, 1) == '"' then
+          if val:sub(-1) ~= '"' or #val < 2 then return nil end
+          vs, ve = vs + 1, ve - 1
+        elseif val:find('["\'=]') then
+          return nil
+        end
+        toks[#toks + 1] = { kind = 'kv', name = key, s = s, e = i, vs = vs, ve = ve, value = text:sub(vs, ve - 1) }
+      end
+    end
+  end
+  if #toks == 0 then return nil end
+  return { open = open, close = close + 1, toks = toks }
+end
+
+-- The source text of an element's data-pos range (lines joined with \n), with a function that maps an index
+-- of that text to (file line, byte index in that line). nil without a source file.
+local function range_text(el)
+  local lines = source_lines()
+  local l1, c1, l2, c2 = range_of(el)
+  if not lines or not l1 or not lines[l1] or not lines[l2] then return nil end
+  local parts, starts, n = {}, {}, 0
+  for l = l1, l2 do
+    starts[#starts + 1] = n
+    parts[#parts + 1] = lines[l]
+    n = n + #lines[l] + 1
+  end
+  local text = table.concat(parts, '\n')
+  local s = starts[1] + byte_of(lines[l1], c1)
+  local e = starts[#starts] + byte_of(lines[l2], c2) -- exclusive
+  local function map(idx)
+    local k = #starts
+    while k > 1 and starts[k] >= idx do k = k - 1 end
+    return l1 + k - 1, idx - starts[k]
+  end
+  return { text = text, s = s, e = e, map = map, lines = lines, l2 = l2, e_line_byte = byte_of(lines[l2], c2) }
 end
 
 ---------------------------------------------------------------------------
@@ -271,45 +385,112 @@ end
 
 local function lc_eq(a, b) return a ~= nil and b ~= nil and a:lower() == b:lower() end
 
+-- Position of a token of a gloss tier line: bytes [b1, b2) of `raw`, the tier line as Pandoc gives it (container
+-- prefix removed), found at the end of the source line. nil when the source is not available.
+local function gloss_at(line, raw, b1, b2)
+  local lines = source_lines()
+  local text = lines and lines[line]
+  if not text or raw == nil or text:sub(#text - #raw + 1) ~= raw then return nil end
+  local base = #text - #raw
+  return at_bytes(line, base + b1, base + b2)
+end
+
+-- Position of the opening fence of a code block: the backticks (or tildes) to the end of the line.
+local function fence_at(line)
+  local lines = source_lines()
+  local text = lines and lines[line]
+  if not text then return nil end
+  local s = text:find('[`~][`~][`~]')
+  if not s then return nil end
+  return at_bytes(line, s, #(text:gsub('%s+$', '')) + 1)
+end
+
 -- fwmd.ws.undeclared: a tag that is neither listed under writing-systems nor the vernacular or analysis.
-local function check_declared(tag, line)
+local function check_declared(tag, line, at)
   if ctx.ws_declared and not ctx.ws[tag:lower()] and not lc_eq(tag, ctx.vernacular) and not lc_eq(tag, ctx.analysis) then
-    report('warning', 'fwmd.ws.undeclared', line, 'writing system ' .. tag .. ' is not in writing-systems')
+    report('warning', 'fwmd.ws.undeclared', line, 'writing system ' .. tag .. ' is not in writing-systems', at)
   end
 end
 
--- Resolve .v/.a/lang/dir/font on a Span or Div. Returns the language tag or nil.
-local function resolve_element(el, line)
+-- Where the attribute block of a Span is: it ends the span's source range (`[..]{..}`). Returns { block, at }
+-- where at(a, b) maps bytes [a, b) of the block's text to a report position. {} when it cannot be found.
+local function span_loc(el)
+  local r = range_text(el)
+  if not r or r.text:sub(r.e - 1, r.e - 1) ~= '}' then return {} end
+  local T, bo = r.text, nil
+  for i = r.e - 2, r.s + 1, -1 do
+    local ch = T:sub(i, i)
+    if ch == '}' or ch == '\n' then break end
+    if ch == '{' and T:sub(i - 1, i - 1) == ']' then bo = i break end
+  end
+  if not bo then return {} end
+  return {
+    block = block_at(T, bo),
+    at = function(x, y) local l, bi = r.map(x); return at_bytes(l, bi, bi + (y - x)) end,
+  }
+end
+
+-- The same for a Div: its attribute block is on its opening line, `::: {attrs}` or `::: word` (a class).
+local function div_loc(el)
+  local lines = source_lines()
+  local l = pos_of(el)
+  local text = lines and l and lines[l]
+  if not text then return {} end
+  local at = function(x, y) return at_bytes(l, x, y) end
+  local _, e = text:find(':::+%s*{')
+  if e then return { block = block_at(text, e), at = at } end
+  local ws, word = text:match(':::+%s*()([^%s{}]+)%s*$')
+  if not ws then return {} end
+  return { block = { open = ws, close = ws + #word, toks = { { kind = 'class', name = word, s = ws, e = ws + #word } } }, at = at }
+end
+
+-- Resolve .v/.a/lang/dir/font on a Span or Div. Returns the language tag or nil. loc is span_loc/div_loc of el.
+local function resolve_element(el, line, loc)
   el.attributes['data-pos'] = nil
   local has_v, has_a = has_class(el, 'v'), has_class(el, 'a')
   local tag = el.attributes.lang
+  local function tok(pred)
+    if not loc.block then return nil end
+    for _, t in ipairs(loc.block.toks) do if pred(t) then return loc.at(t.s, t.e) end end
+    return nil
+  end
+  local function cls(name) return tok(function(t) return t.kind == 'class' and t.name == name end) end
+  local tag_at
   if (has_v or has_a) and tag then
-    report('error', 'fwmd.lang.duplicate', line, '.v/.a and lang= on the same element')
+    report('error', 'fwmd.lang.duplicate', line, '.v/.a and lang= on the same element',
+      loc.block and loc.at(loc.block.open, loc.block.close))
     return nil
   elseif has_v and has_a then
-    report('error', 'fwmd.lang.duplicate', line, '.v and .a on the same element')
+    report('error', 'fwmd.lang.duplicate', line, '.v and .a on the same element',
+      loc.block and loc.at(loc.block.open, loc.block.close))
     return nil
   elseif has_v then
     if not ctx.vernacular then
-      report('error', 'fwmd.lang.no-vernacular', line, '.v used but front matter has no vernacular:')
+      report('error', 'fwmd.lang.no-vernacular', line, '.v used but front matter has no vernacular:', cls('v'))
       return nil
     end
     tag = ctx.vernacular
+    tag_at = cls('v')
     drop_class(el, 'v')
   elseif has_a then
     if not ctx.analysis then
-      report('error', 'fwmd.lang.no-analysis', line, '.a used but front matter has no analysis:')
+      report('error', 'fwmd.lang.no-analysis', line, '.a used but front matter has no analysis:', cls('a'))
       return nil
     end
     tag = ctx.analysis
+    tag_at = cls('a')
     drop_class(el, 'a')
+  elseif tag and loc.block then
+    for _, t in ipairs(loc.block.toks) do
+      if t.kind == 'kv' and t.name == 'lang' and t.value == tag then tag_at = loc.at(t.vs, t.ve) break end
+    end
   end
   if not tag then return nil end
   if not valid_tag(tag) then
-    report('error', 'fwmd.lang.invalid-tag', line, 'not a BCP 47 tag: ' .. tag)
+    report('error', 'fwmd.lang.invalid-tag', line, 'not a BCP 47 tag: ' .. tag, tag_at)
     return nil
   end
-  check_declared(tag, line)
+  check_declared(tag, line, tag_at)
   el.attributes.lang = tag
   local dir, font = resolve_ws(tag)
   if dir and not el.attributes.dir then el.attributes.dir = dir end
@@ -342,7 +523,7 @@ end
 local function on_span(el)
   if el.attributes.wrapper then return el.content end
   local line = pos_of(el) or 1
-  local tag = resolve_element(el, line)
+  local tag = resolve_element(el, line, span_loc(el))
   if latex_switch_needed(tag) then
     local out = { pandoc.RawInline('latex', '{\\fwmdswitch{' .. tag:lower() .. '}') }
     for _, i in ipairs(el.content) do out[#out + 1] = i end
@@ -375,7 +556,7 @@ local function on_div(el)
     end
     table.insert(el.content, 1, head)
   end
-  local tag = resolve_element(el, line)
+  local tag = resolve_element(el, line, div_loc(el))
   if latex_switch_needed(tag) then
     local out = { pandoc.RawBlock('latex', '\\begingroup\\fwmdswitch{' .. tag:lower() .. '}') }
     for _, b in ipairs(el.content) do out[#out + 1] = b end
@@ -443,8 +624,10 @@ local function parse_gloss(text, fence_line)
     lineno = lineno + 1
     if raw:match('%S') then
       local mk, rest = raw:match('^\\(%a%a)(.*)$')
+      local f1, f2 = raw:find('%S+')
+      local first_tok = gloss_at(lineno, raw, f1, f2 + 1)
       if not mk then
-        report('error', 'fwmd.gloss.bad-line', lineno, 'a gloss line must start with a tier marker such as \\tx-seh')
+        report('error', 'fwmd.gloss.bad-line', lineno, 'a gloss line must start with a tier marker such as \\tx-seh', first_tok)
         ok = false
       else
         local tag, body = rest:match('^%-([^%s]*)%s+(.*)$')
@@ -453,32 +636,36 @@ local function parse_gloss(text, fence_line)
           if b then body = b elseif rest == '' then body = '' end
         end
         if body == nil then
-          report('error', 'fwmd.gloss.bad-line', lineno, 'malformed tier marker')
+          report('error', 'fwmd.gloss.bad-line', lineno, 'malformed tier marker', first_tok)
           ok = false
         elseif not KNOWN[mk] then
-          report('error', 'fwmd.gloss.unknown-tier', lineno, 'unknown tier marker \\' .. mk)
+          report('error', 'fwmd.gloss.unknown-tier', lineno, 'unknown tier marker \\' .. mk, gloss_at(lineno, raw, 1, 4))
           ok = false
         else
           local invalid = false
+          local marker_at = gloss_at(lineno, raw, 1, tag and (5 + #tag) or 4)
+          local tag_at
+          if tag then tag_at = gloss_at(lineno, raw, tag == '' and 4 or 5, math.max(5 + #tag, 5)) end
           if tag and not valid_tag(tag) then
-            report('error', 'fwmd.lang.invalid-tag', lineno, 'not a BCP 47 tag: ' .. tag)
+            report('error', 'fwmd.lang.invalid-tag', lineno, 'not a BCP 47 tag: ' .. tag, tag_at)
             invalid = true
           elseif tag then
-            check_declared(tag, lineno)
+            check_declared(tag, lineno, tag_at)
           else
             local def = ctx[FALLBACK[mk]]
             if not def then
               report('error', 'fwmd.gloss.missing-lang', lineno,
-                'tier \\' .. mk .. ' has no language suffix and the front matter has no ' .. FALLBACK[mk] .. ':')
+                'tier \\' .. mk .. ' has no language suffix and the front matter has no ' .. FALLBACK[mk] .. ':',
+                gloss_at(lineno, raw, 1, 4))
             end
           end
           local key = SINGLE[mk] and mk or (mk .. '-' .. ((tag or ctx[FALLBACK[mk]] or ''):lower()))
           if seen[key] then
-            report('error', 'fwmd.gloss.duplicate-tier', lineno, 'tier \\' .. mk .. ' appears twice')
+            report('error', 'fwmd.gloss.duplicate-tier', lineno, 'tier \\' .. mk .. ' appears twice', marker_at)
             ok = false
           end
           seen[key] = true
-          tiers[#tiers + 1] = { marker = mk, tag = tag, invalid = invalid, text = body:gsub('%s+$', ''), line = lineno }
+          tiers[#tiers + 1] = { marker = mk, tag = tag, invalid = invalid, text = body:gsub('%s+$', ''), line = lineno, at = marker_at }
         end
       end
     end
@@ -487,17 +674,17 @@ local function parse_gloss(text, fence_line)
   local by = {}
   for _, t in ipairs(tiers) do if SINGLE[t.marker] then by[t.marker] = t end end
   if not by.tx then
-    report('error', 'fwmd.gloss.missing-tx', fence_line, 'a gloss needs a \\tx tier')
+    report('error', 'fwmd.gloss.missing-tx', fence_line, 'a gloss needs a \\tx tier', fence_at(fence_line))
     return nil
   end
   if (by.mb == nil) ~= (by.ge == nil) then
-    report('error', 'fwmd.gloss.missing-tier', (by.mb or by.ge).line, '\\mb and \\ge go together')
+    report('error', 'fwmd.gloss.missing-tier', (by.mb or by.ge).line, '\\mb and \\ge go together', (by.mb or by.ge).at)
     return nil
   end
   local g = { tiers = tiers, txwords = {}, by = by }
   for w in by.tx.text:gmatch('%S+') do g.txwords[#g.txwords + 1] = w end
   if by.ps and not by.mb then
-    report('error', 'fwmd.gloss.missing-tier', by.ps.line, '\\ps needs \\mb and \\ge: it aligns to the morphemes')
+    report('error', 'fwmd.gloss.missing-tier', by.ps.line, '\\ps needs \\mb and \\ge: it aligns to the morphemes', by.ps.at)
     return nil
   end
   if by.mb then
@@ -506,31 +693,31 @@ local function parse_gloss(text, fence_line)
     if by.ps then g.pswords = words_of_line(by.ps.text) end
     if #g.mbwords ~= #g.txwords then
       report('error', 'fwmd.gloss.misaligned', by.mb.line,
-        '\\mb has ' .. #g.mbwords .. ' words, \\tx has ' .. #g.txwords)
+        '\\mb has ' .. #g.mbwords .. ' words, \\tx has ' .. #g.txwords, by.mb.at)
       return nil
     end
     if #g.gewords ~= #g.mbwords then
       report('error', 'fwmd.gloss.misaligned', by.ge.line,
-        '\\ge has ' .. #g.gewords .. ' words, \\mb has ' .. #g.mbwords)
+        '\\ge has ' .. #g.gewords .. ' words, \\mb has ' .. #g.mbwords, by.ge.at)
       return nil
     end
     for i = 1, #g.mbwords do
       if #g.mbwords[i] ~= #g.gewords[i] then
         report('error', 'fwmd.gloss.misaligned', by.ge.line,
-          'word ' .. i .. ': \\ge has ' .. #g.gewords[i] .. ' morphemes, \\mb has ' .. #g.mbwords[i])
+          'word ' .. i .. ': \\ge has ' .. #g.gewords[i] .. ' morphemes, \\mb has ' .. #g.mbwords[i], by.ge.at)
         return nil
       end
     end
     if g.pswords then
       if #g.pswords ~= #g.mbwords then
         report('error', 'fwmd.gloss.misaligned', by.ps.line,
-          '\\ps has ' .. #g.pswords .. ' words, \\mb has ' .. #g.mbwords)
+          '\\ps has ' .. #g.pswords .. ' words, \\mb has ' .. #g.mbwords, by.ps.at)
         return nil
       end
       for i = 1, #g.mbwords do
         if #g.mbwords[i] ~= #g.pswords[i] then
           report('error', 'fwmd.gloss.misaligned', by.ps.line,
-            'word ' .. i .. ': \\ps has ' .. #g.pswords[i] .. ' morphemes, \\mb has ' .. #g.mbwords[i])
+            'word ' .. i .. ': \\ps has ' .. #g.pswords[i] .. ' morphemes, \\mb has ' .. #g.mbwords[i], by.ps.at)
           return nil
         end
       end
@@ -653,10 +840,28 @@ local function letter(i) -- 1 -> a, 26 -> z, 27 -> aa
   return s
 end
 
+-- The `#id` of an attribute block on the opening line of a div or gloss fence.
+local function id_at(line, id)
+  local lines = source_lines()
+  local text = lines and lines[line]
+  if not text then return nil end
+  local i = text:find('{', 1, true)
+  while i do
+    local b = block_at(text, i)
+    if b then
+      for _, t in ipairs(b.toks) do
+        if t.kind == 'id' and t.name == id then return at_bytes(line, t.s, t.e) end
+      end
+    end
+    i = text:find('{', i + 1, true)
+  end
+  return nil
+end
+
 local function register_id(id, label, line)
   if id == '' then return end
   if seen_ids[id] then
-    report('error', 'fwmd.gloss.duplicate-id', line, 'duplicate id ' .. id)
+    report('error', 'fwmd.gloss.duplicate-id', line, 'duplicate id ' .. id, id_at(line, id))
   end
   seen_ids[id] = true
   if label then gloss_numbers[id] = label end
@@ -749,7 +954,39 @@ local function on_codeblock(el)
   end
 end
 
-local function on_link(el, line)
+-- Where a Link's destination and attribute block are in the source. { dest = {s, e} (indices of text), text,
+-- at(x, y), block, block_at(x, y) }; {} without a source file.
+local function link_loc(el)
+  local r = range_text(el)
+  if not r then return {} end
+  local T = r.text
+  local R = T:sub(r.s, r.e - 1)
+  local ds, de
+  if R:sub(1, 1) == '<' then
+    ds, de = r.s + 1, r.e - 1
+  else
+    local last, i = nil, R:find(']%(')
+    while i do last = i; i = R:find(']%(', i + 1) end
+    if not last or R:sub(-1) ~= ')' then return {} end
+    ds, de = r.s + last + 1, r.e - 1
+    while ds < de and T:sub(ds, ds):match('%s') do ds = ds + 1 end
+    if T:sub(ds, ds) == '<' then
+      local g = T:find('>', ds, true)
+      if g and g < de then ds, de = ds + 1, g end
+    else
+      local w = T:find('%s', ds)
+      if w and w < de then de = w end
+    end
+  end
+  return {
+    text = T, ds = ds, de = de,
+    at = function(x, y) local l, bi = r.map(x); return at_bytes(l, bi, bi + (y - x)) end,
+    block = block_at(r.lines[r.l2], r.e_line_byte),
+    block_at = function(x, y) return at_bytes(r.l2, x, y) end,
+  }
+end
+
+local function on_link(el, line, loc)
   el.attributes['data-pos'] = nil
   local id = el.target:match('^#(.+)$')
   if not id then return nil end
@@ -761,20 +998,33 @@ local function on_link(el, line)
   end
   local text = stringify(el.content)
   if text:match('^%(%d+%l*%)$') then
-    report('error', 'fwmd.ref.unknown', line, 'no gloss example has id ' .. id)
+    local at
+    if loc.ds and loc.text:sub(loc.ds, loc.ds) == '#' then at = loc.at(loc.ds, loc.de) end
+    report('error', 'fwmd.ref.unknown', line, 'no gloss example has id ' .. id, at)
   end
   return nil
 end
 
 -- L3: checked only for shape
-local function on_link_l3(el)
+local function on_link_l3(el, loc)
   local g = el.attributes.guid
   if g and not g:match('^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$') then
-    report('error', 'fwmd.link.bad-guid', pos_of(el) or 1, 'guid= is not a GUID: ' .. g)
+    local at
+    if loc.block then
+      for _, t in ipairs(loc.block.toks) do
+        if t.kind == 'kv' and t.name == 'guid' and t.value == g then at = loc.block_at(t.vs, t.ve) break end
+      end
+    end
+    report('error', 'fwmd.link.bad-guid', pos_of(el) or 1, 'guid= is not a GUID: ' .. g, at)
   end
   local oid = el.target:match('^/objects/(.*)$')
   if oid and not oid:match('^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$') then
-    report('error', 'fwmd.link.bad-guid', pos_of(el) or 1, '/objects/ path is not a GUID: ' .. oid)
+    local at
+    if loc.ds then
+      local j = loc.text:sub(loc.ds, loc.de - 1):find('/objects/', 1, true)
+      if j then at = loc.at(loc.ds + j - 1 + 9, loc.de) end
+    end
+    report('error', 'fwmd.link.bad-guid', pos_of(el) or 1, '/objects/ path is not a GUID: ' .. oid, at)
   end
 end
 
@@ -822,8 +1072,9 @@ function Pandoc(doc)
     end,
     Link = function(el)
       local line = pos_of(el) or 1
-      on_link_l3(el)
-      return on_link(el, line)
+      local loc = link_loc(el)
+      on_link_l3(el, loc)
+      return on_link(el, line, loc)
     end,
   }
   local out = doc:walk(rendering)
@@ -847,8 +1098,9 @@ function Pandoc(doc)
     table.sort(diagnostics, function(a, b) if a.line ~= b.line then return a.line < b.line end return a.seq < b.seq end)
     local failed = false
     for _, d in ipairs(diagnostics) do
-      io.stderr:write(string.format('{"severity":%s,"code":%s,"line":%d,"message":%s}\n',
-        json_str(d.severity), json_str(d.code), d.line, json_str(d.message)))
+      local cols = d.column and string.format(',"column":%d,"endColumn":%d', d.column, d.endcolumn) or ''
+      io.stderr:write(string.format('{"severity":%s,"code":%s,"line":%d%s,"message":%s}\n',
+        json_str(d.severity), json_str(d.code), d.line, cols, json_str(d.message)))
       if d.severity == 'error' then failed = true end
     end
     if failed then

@@ -108,3 +108,27 @@ test('every script in the font table has a font and a direction', () => {
     assert.strictEqual(r.direction, 'ltr', s);
   }
 });
+
+test('check() gives column and endColumn (1-based, UTF-16 units) for token-level rules', () => {
+  const src = '---\nfwmd: 1\nvernacular: seh\n---\n\n😀 [x]{lang=a_b} [y]{lang=c_d}\n';
+  const d = check(src);
+  assert.deepStrictEqual(d.map((x) => [x.line, x.column, x.endColumn]), [[6, 13, 16], [6, 27, 30]]);
+  const line = src.split('\n')[5];
+  assert.strictEqual(line.slice(d[0].column - 1, d[0].endColumn - 1), 'a_b'); // JS string indices are UTF-16 units
+  assert.strictEqual(line.slice(d[1].column - 1, d[1].endColumn - 1), 'c_d');
+});
+
+test('columns are the same with CRLF line ends, and absent for front matter rules', () => {
+  const src = '---\nfwmd: 2\nwriting-systems:\n  a:\n    keyboard: nope\n---\n\n[x]{lang=a_b}\n';
+  assert.deepStrictEqual(check(src.replace(/\n/g, '\r\n')), check(src));
+  for (const d of check(src)) {
+    if (d.code === 'fwmd.lang.invalid-tag') assert.strictEqual(d.column, 10);
+    else assert.strictEqual(d.column, undefined, d.code);
+  }
+});
+
+test('a gloss tier token is found after a blockquote prefix', () => {
+  const src = '> ```{.gloss}\n> \\tx-seh a\n> \\xx b\n> ```\n';
+  const d = check(src).find((x) => x.code === 'fwmd.gloss.unknown-tier');
+  assert.deepStrictEqual([d.line, d.column, d.endColumn], [3, 3, 6]);
+});

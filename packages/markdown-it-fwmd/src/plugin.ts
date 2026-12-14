@@ -9,6 +9,7 @@ type StateCore = MarkdownIt.StateCore;
 type Token = MarkdownIt.Token;
 import { Gloss, Tier, parseGloss, validTag } from './gloss.js';
 import { WsProps, resolveWs, wsEntries } from './ws.js';
+import { validAttrBody } from './locate.js';
 
 export interface Ctx {
   vernacular?: string;
@@ -329,11 +330,6 @@ function frontMatterRule(state: StateCore): void {
 // markdown-it-attrs is more lenient (bare keys, empty values), so a malformed block is hidden from it
 // by swapping its `{` for a private-use character of the same length, which is swapped back afterwards.
 const HIDDEN = '\uE000';
-const ATTR_TOKEN = /^(?:#[^\s}]+|\.[^\s}]+|[^\s=}"']+=(?:"[^"]*"|[^\s"'=}]+))$/;
-function validAttrBody(body: string): boolean {
-  const parts = body.match(/(?:[^\s"]|"[^"]*")+/g);
-  return !!parts && parts.every((p) => ATTR_TOKEN.test(p));
-}
 function hideMalformedAttrs(state: StateCore): void {
   state.src = state.src.replace(/([\])])\{([^}\n]*)\}/g, (m, c, body) => (validAttrBody(body) ? m : c + HIDDEN + body + '}'));
 }

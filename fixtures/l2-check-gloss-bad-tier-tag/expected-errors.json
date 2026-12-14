@@ -2,6 +2,8 @@
   {
     "severity": "error",
     "code": "fwmd.lang.invalid-tag",
-    "line": 8
+    "line": 8,
+    "column": 5,
+    "endColumn": 10
   }
 ]

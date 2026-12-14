@@ -17,7 +17,8 @@ const src = readFileSync(file, 'utf8');
 if (flag === '--check') {
   const diags = check(src);
   for (const d of diags) {
-    process.stderr.write(JSON.stringify({ severity: d.severity, code: d.code, line: d.line, message: d.message }) + '\n');
+    const { severity, code, line, column, endColumn, message } = d;
+    process.stderr.write(JSON.stringify({ severity, code, line, column, endColumn, message }) + '\n');
   }
   process.exit(diags.some((d) => d.severity === 'error') ? 1 : 0);
 } else {

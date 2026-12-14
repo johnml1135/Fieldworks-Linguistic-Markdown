@@ -83,8 +83,8 @@ const ws = resolveWritingSystem('seh', frontMatter);
 Notes for editor authors:
 
 - Call `check` on each change; it parses the whole document, in milliseconds for a chapter.
-- Diagnostics are line-level. `column` is never given today. `endLine` is given rarely (an empty `.example` group), so do not rely on it; underline the whole line.
-- A span that runs over several lines is reported on the line where it starts.
+- Token-level diagnostics (`fwmd.lang.*`, `fwmd.ws.undeclared`, `fwmd.gloss.*`, `fwmd.ref.unknown`, `fwmd.link.bad-guid`) have `column` and `endColumn`: 1-based UTF-16 units on `line`, `endColumn` just past the token, so a VS Code range is `(line - 1, column - 1)` to `(line - 1, endColumn - 1)`. Front matter and version diagnostics are line-only, and `column` can be missing if the token cannot be found, so fall back to the whole line. `endLine` is given rarely (an empty `.example` group).
+- `line` is the line of the offending token: for a span over several lines, the line of its attribute block.
 - `resolveWritingSystem` takes a tag, not a class. The caller maps `.v` to the front matter's `vernacular` and `.a` to `analysis` before calling.
 - An element's own `dir=` beats every resolution step, so apply it after the result.
 - Resolution follows the spec order as far as it is implemented: front matter (step 1), the language's likely script from SIL langtags (step 3), then the built-in script defaults for direction and font (step 4). Step 2 (project LDML) is not implemented; supply those writing systems yourself. A property with no answer is left out, and `keyboard` comes only from front matter (`keyman:<id>` or `system:<layout>`; `keyboardRef` is the parsed form).

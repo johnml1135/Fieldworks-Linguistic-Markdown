@@ -24,15 +24,24 @@ def pandoc_html(path):
     return r.stdout
 
 
+def _diag(d):
+    """The compared fields of a diagnostic: severity, code, line, and column and endColumn when it has them."""
+    out = {"severity": d["severity"], "code": d["code"], "line": d["line"]}
+    for k in ("column", "endColumn"):
+        if k in d:
+            out[k] = d[k]
+    return out
+
+
 def pandoc_check(path):
-    """Diagnostics from check mode: list of dicts (severity, code, line)."""
+    """Diagnostics from check mode: list of dicts (severity, code, line, column?, endColumn?)."""
     r = run([PANDOC, "-f", DIALECT + "+sourcepos", "-L", FILTER, "-M", "fwmd-check=true",
              "-t", "native", "-o", os.devnull, path])
     out = []
     for line in r.stderr.splitlines():
         if line.startswith("{"):
             d = json.loads(line)
-            out.append({"severity": d["severity"], "code": d["code"], "line": d["line"]})
+            out.append(_diag(d))
     if r.returncode not in (0, 1):
         raise RuntimeError(r.stderr)
     expect_fail = any(d["severity"] == "error" for d in out)
@@ -47,7 +56,7 @@ def mdit_check(path):
     for line in r.stderr.splitlines():
         if line.startswith("{"):
             d = json.loads(line)
-            out.append({"severity": d["severity"], "code": d["code"], "line": d["line"]})
+            out.append(_diag(d))
     if r.returncode not in (0, 1):
         raise RuntimeError(r.stderr)
     expect_fail = any(d["severity"] == "error" for d in out)

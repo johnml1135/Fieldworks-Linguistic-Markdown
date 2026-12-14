@@ -28,8 +28,10 @@ import fwmd, { check, parseFrontMatter, resolveWritingSystem } from 'markdown-it
 const md = new MarkdownIt({ html: false }).use(fwmd);
 const html = md.render(documentText);
 
-// Diagnostics for a document: { code, severity, message, line, endLine?, column? }.
-// Lines are 1-based and count the front matter. Same codes, severities and lines as fwmd.lua.
+// Diagnostics for a document: { code, severity, message, line, endLine?, column?, endColumn? }.
+// Lines are 1-based and count the front matter. column and endColumn are 1-based UTF-16 units on `line`
+// (endColumn is just past the token), given for the token-level rules. Same codes, severities, lines and
+// columns as fwmd.lua.
 const diagnostics = check(documentText);           // check(text, { ignore: ['fwmd.ws.undeclared'] }) drops codes
 for (const d of diagnostics) showMarker(d.line, d.severity, d.code, d.message);
 
@@ -48,4 +50,5 @@ The FWMD rules are in [spec/fwmd.md](https://github.com/johnml1135/Fieldworks-Li
 
 ## Limitations
 
-- Diagnostics are line-level. `column` is never given today. `endLine` is given rarely, so underline the whole line.
+- `column` and `endColumn` are given for `fwmd.lang.*`, `fwmd.ws.undeclared`, `fwmd.gloss.*`, `fwmd.ref.unknown` and `fwmd.link.bad-guid`, not for front matter rules. Tokens are matched to the source by order of occurrence; if one cannot be found the diagnostic has only a line, so keep the whole-line underline as the fallback. `endLine` is given rarely.
+- Resolution steps 1 (front matter), 3 (the language's likely script, from SIL langtags) and 4 (script defaults) are implemented; step 2 (project LDML) is not. `keyboard` is `keyman:<id>` or `system:<layout>`; `keyboardRef` is its parsed form.
