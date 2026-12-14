@@ -12,6 +12,7 @@ const fm = {
 test('front matter wins over defaults, per property', () => {
   assert.deepStrictEqual(resolveWritingSystem('seh', fm), {
     tag: 'seh', name: 'Sena', font: 'Charis SIL', direction: 'ltr', keyboard: 'keyman:sena',
+    keyboardRef: { kind: 'keyman', id: 'sena' },
   });
   // direction only in front matter: font still comes from the script
   assert.deepStrictEqual(resolveWritingSystem('ar', fm), { tag: 'ar', font: 'Scheherazade New', direction: 'rtl' });
