@@ -49,11 +49,28 @@ def test_valid_fixture_is_clean(case):
     assert pandoc_check(FIX / case / "input.md") == []
 
 
-def test_latex_smoke():
-    """LaTeX output is not compared byte for byte; it must carry the gb4e example and the font switch."""
+def _latex(case):
     from impls import DIALECT, FILTER, PANDOC, run
 
-    r = run([PANDOC, "-f", DIALECT, "-L", FILTER, "-t", "latex", FIX / "l2-gloss-fm-font" / "input.md"])
+    r = run([PANDOC, "-s", "-f", DIALECT, "-L", FILTER, "-t", "latex", FIX / case / "input.md"])
     assert r.returncode == 0, r.stderr
-    for needle in ("\\begin{exe}", "\\label{ex-palit}", "\\gll ", "\\fwmdswitch{seh}", "\\trans "):
-        assert needle in r.stdout, needle
+    return r.stdout
+
+
+def test_latex_smoke():
+    """LaTeX output is not compiled here (no TeX in the test environment) and not compared byte for byte.
+    It must carry the gb4e example, the font switch, and the packages those need."""
+    out = _latex("l2-gloss-fm-font")
+    for needle in ("\\begin{exe}", "\\label{ex-palit}", "\\gll ", "\\fwmdswitch{seh}", "\\trans ",
+                   "\\usepackage{gb4e}", "\\usepackage{fontspec}", "\\newfontfamily"):
+        assert needle in out, needle
+
+
+def test_latex_group_and_script_fonts():
+    out = _latex("l2-example-group")
+    for needle in ("\\begin{exe}", "\\begin{xlist}", "\\end{xlist}", "\\ref{ex-b}", "\\label{ex-group}"):
+        assert needle in out, needle
+    out = _latex("l1-font-by-script")
+    for needle in ("\\usepackage{fontspec}", "Abyssinica SIL", "Ezra SIL", "Doulos SIL"):
+        assert needle in out, needle
+    assert "gb4e" not in out  # no examples, no gb4e

@@ -251,7 +251,7 @@ local function on_span(el)
     local out = { pandoc.RawInline('latex', '{\\fwmdswitch{' .. tag:lower() .. '}') }
     for _, i in ipairs(el.content) do out[#out + 1] = i end
     out[#out + 1] = pandoc.RawInline('latex', '}')
-    return out
+    return pandoc.Span(out) -- a plain Span keeps the walk going into the content
   end
   return el
 end
@@ -269,7 +269,7 @@ local function on_div(el)
       local out = { pandoc.RawBlock('latex', '\\begin{exe}\\ex' .. (id and ('\\label{' .. id .. '}') or '') .. '\\begin{xlist}') }
       for _, b in ipairs(el.content) do out[#out + 1] = b end
       out[#out + 1] = pandoc.RawBlock('latex', '\\end{xlist}\\end{exe}')
-      return out
+      return pandoc.Div(out) -- a Div, not a list, so the walk still descends into the children
     end
     local head
     if FORMAT:match('html') or FORMAT:match('epub') then
@@ -284,7 +284,7 @@ local function on_div(el)
     local out = { pandoc.RawBlock('latex', '\\begingroup\\fwmdswitch{' .. tag:lower() .. '}') }
     for _, b in ipairs(el.content) do out[#out + 1] = b end
     out[#out + 1] = pandoc.RawBlock('latex', '\\endgroup')
-    return out
+    return pandoc.Div(out)
   end
   return el
 end
