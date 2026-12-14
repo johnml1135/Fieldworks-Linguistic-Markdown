@@ -1,4 +1,5 @@
 # fixture x implementation. Values: pass, xfail (known gap, must fail), untested.
+# check-<impl> rows are the checker for fixtures with expected-errors.json (code, severity, line compared).
 # mystmd: xfail from the cmx-eval and myst-spike evidence (no bracketed spans, no div attributes,
 # no gloss fence); l0-plain is untested. Runs only when MYSTMD is set.
 l0-plain:
@@ -8,18 +9,26 @@ l0-plain:
 l1-check-bad-tag:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l1-check-duplicate-lang:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l1-check-no-vernacular:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l1-check-undeclared-ws:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l1-div-lang-rtl:
   pandoc-fwmd: pass
@@ -56,18 +65,26 @@ l1-v-a-defaults:
 l2-check-duplicate-id:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-gloss-bad-line:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-gloss-misaligned:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-ref-unknown:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-gloss-basic:
   pandoc-fwmd: pass
@@ -96,6 +113,8 @@ l2-gloss-two-examples-ref:
 l3-check-bad-guid:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l3-link-object-alias:
   pandoc-fwmd: pass
@@ -112,10 +131,14 @@ l1-case-insensitive-tag:
 l1-check-no-analysis:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l1-check-version-unsupported:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l1-font-by-script:
   pandoc-fwmd: pass
@@ -124,54 +147,80 @@ l1-font-by-script:
 l2-check-example-empty:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-example-invalid-member:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-gloss-bad-tier-tag:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-gloss-duplicate-tier:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-gloss-invalid-no-number:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-gloss-missing-tier:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-gloss-missing-tx:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-gloss-no-default:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-gloss-ps-no-mb:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-gloss-duplicate-default-tag:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-gloss-ps-misaligned:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-gloss-undeclared-ws:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-check-gloss-unknown-tier:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l2-example-group:
   pandoc-fwmd: pass
@@ -188,6 +237,8 @@ l2-gloss-tiers:
 l3-check-bad-guid-objects:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
   mystmd: xfail
 l3-link-path-forms:
   pandoc-fwmd: pass

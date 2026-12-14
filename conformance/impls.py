@@ -40,6 +40,21 @@ def pandoc_check(path):
     return out
 
 
+def mdit_check(path):
+    """Diagnostics from `fwmd-html --check`: same shape as pandoc_check."""
+    r = run(["node", MDIT_CLI, "--check", path])
+    out = []
+    for line in r.stderr.splitlines():
+        if line.startswith("{"):
+            d = json.loads(line)
+            out.append({"severity": d["severity"], "code": d["code"], "line": d["line"]})
+    if r.returncode not in (0, 1):
+        raise RuntimeError(r.stderr)
+    expect_fail = any(d["severity"] == "error" for d in out)
+    assert (r.returncode == 1) == expect_fail, "exit status disagrees with diagnostics"
+    return out
+
+
 def mdit_html(path):
     r = run(["node", MDIT_CLI, path])
     if r.returncode != 0:
@@ -56,3 +71,6 @@ def mystmd_html(path):
 
 
 IMPLS = {"pandoc-fwmd": pandoc_html, "markdown-it-fwmd": mdit_html, "mystmd": mystmd_html}
+
+# Checkers: the same rules and expected-errors.json, one checker per implementation (decision 25).
+CHECKERS = {"pandoc-fwmd": pandoc_check, "markdown-it-fwmd": mdit_check}

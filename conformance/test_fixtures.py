@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from impls import IMPLS, pandoc_check
+from impls import CHECKERS, IMPLS
 from normalize import normalize
 
 FIX = Path(__file__).resolve().parent.parent / "fixtures"
@@ -38,15 +38,26 @@ def test_render(case, impl):
     assert actual == expected
 
 
+@pytest.mark.parametrize("checker", sorted(CHECKERS))
 @pytest.mark.parametrize("case", [c for c in IDS if (FIX / c / "expected-errors.json").exists()])
-def test_check(case):
+def test_check(case, checker):
+    """Code, severity and line must match exactly; message text and column are not compared."""
+    st = status_of(case, "check-" + checker)
+    if st == "untested":
+        pytest.skip("not yet evaluated")
     expected = json.loads((FIX / case / "expected-errors.json").read_text())
-    assert pandoc_check(FIX / case / "input.md") == expected
+    expected = [{k: d[k] for k in ("severity", "code", "line")} for d in expected]
+    actual = CHECKERS[checker](FIX / case / "input.md")
+    if st == "xfail":
+        assert actual != expected, "xfail case now passes: update fixtures/status.yaml"
+        pytest.xfail("known gap")
+    assert actual == expected
 
 
+@pytest.mark.parametrize("checker", sorted(CHECKERS))
 @pytest.mark.parametrize("case", [c for c in IDS if "-check-" not in c])
-def test_valid_fixture_is_clean(case):
-    assert pandoc_check(FIX / case / "input.md") == []
+def test_valid_fixture_is_clean(case, checker):
+    assert CHECKERS[checker](FIX / case / "input.md") == []
 
 
 def _latex(case):
