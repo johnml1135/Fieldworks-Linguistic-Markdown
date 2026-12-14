@@ -1,6 +1,6 @@
 # FieldWorks Linguistic Markdown (FWMD)
 
-FWMD is a small dialect of Pandoc Markdown for linguistic analysis: text in any mix of languages, each span or block tagged with a BCP 47 `lang` that resolves to a writing system (font, direction, keyboard), plus interlinear glossed examples that are numbered and cross-referenced. A file is ordinary Markdown first, so it renders, edits and pastes in Motif, VS Code (Vern), Paratext 10 Studio, GitHub and journal pipelines; a checker gives line-numbered errors, which is what an AI author writing grammar guides for the Motif CLI needs. FieldWorks' data model gives the meaning, Motif refines it, Pandoc defines the syntax.
+FWMD is a small dialect of Pandoc Markdown for linguistic analysis: text in any mix of languages, each span or block tagged with a BCP 47 `lang` that resolves to a writing system (font, direction, keyboard), plus interlinear glossed examples that are numbered and cross-referenced. A file is ordinary Markdown first, so it renders, edits and pastes in Motif, VS Code (Vern), Paratext 10 Studio, GitHub and journal pipelines; two checkers give line-numbered errors (one rule set, the same codes and severities): `fwmd.lua` for Pandoc and the Motif CLI, which is what an AI author writing grammar guides needs, and `markdown-it-fwmd` for editors. FieldWorks' data model gives the meaning, Motif refines it, Pandoc defines the syntax.
 
 ````markdown
 ---
@@ -38,14 +38,14 @@ See example [(1)](#ex-palit).
 | `docs/adr/` | Decisions (0001 core, 0002 Pandoc/MyST, 0003 minimal code, 0004 gloss fence, 0005 resolution) |
 | `docs/fwmd-decisions.md` | Owner decisions this draft came from |
 | `fixtures/` | One folder per case: `input.md`, `expected.html`, optional `expected-errors.json`; `status.yaml` |
-| `filters/fwmd.lua` | Pandoc Lua filter: render and check |
-| `packages/markdown-it-fwmd/` | markdown-it plugin (TypeScript) and `fwmd-html` CLI |
+| `filters/fwmd.lua` | Pandoc Lua filter: render and check (Pandoc, Motif CLI) |
+| `packages/markdown-it-fwmd/` | markdown-it plugin (TypeScript): render, `check()`, `resolveWritingSystem()`, and the `fwmd-html` CLI (editors) |
 | `conformance/` | pytest runner over every fixture and implementation |
 | `tracking/upstream.md` | Upstream issues and proposals |
 
 ## Status
 
-Draft 0.1, unreleased. Implemented: L0-L2 in both implementations, L3 links (render and GUID check). Sub-examples (`.example` groups) are normative and implemented. Not yet: **LDML and langtags.json resolution (steps 2 and 3 of ADR 0005)**, so only front matter and a small built-in script table (direction, font) resolve writing systems; FieldWorks back-mapping. LaTeX output (gb4e, fontspec) is generated but **not compiled** in the tests. `markdown-it-fwmd` renders only; the checker is `fwmd.lua`. mystmd cannot pass L1+ today (ADR 0002).
+Draft 0.1, unreleased. Implemented: L0-L2 in both implementations, L3 links (render and GUID check). Sub-examples (`.example` groups) are normative and implemented. Not yet: **LDML and langtags.json resolution (steps 2 and 3 of ADR 0005)**, so only front matter and a small built-in script table (direction, font) resolve writing systems; FieldWorks back-mapping. LaTeX output (gb4e, fontspec) is generated but **not compiled** in the tests. Both implementations render and check. mystmd cannot pass L1+ today (ADR 0002).
 
 Licence: MIT, see `LICENSE`.
 
@@ -54,11 +54,29 @@ Licence: MIT, see `LICENSE`.
 Needs Pandoc 3.14, Node 22+, Python 3.
 
 ```sh
-(cd packages/markdown-it-fwmd && npm install && npx tsc)
+(cd packages/markdown-it-fwmd && npm install && npm test)   # builds, then node:test
 python3 -m venv .venv && .venv/bin/pip install pytest pyyaml
 PANDOC=/path/to/pandoc .venv/bin/pytest conformance   # PANDOC defaults to `pandoc`
 ```
 
 `MYSTMD=<command that prints HTML for a file>` adds the mystmd column. After changing the filter on purpose, run `.venv/bin/python conformance/bless.py` and review the diff.
+
+## Use it from an editor
+
+```ts
+import { check, resolveWritingSystem } from 'markdown-it-fwmd';
+
+// Diagnostics for a document: { code, severity, message, line, endLine?, column? }.
+// Lines are 1-based and count the front matter. Same codes, severities and lines as fwmd.lua.
+const diagnostics = check(documentText);           // check(text, { ignore: ['fwmd.ws.undeclared'] }) drops codes
+for (const d of diagnostics) showMarker(d.line, d.severity, d.code, d.message);
+
+// At the cursor: the writing system of the enclosing span, div or gloss tier.
+// frontMatter is the parsed YAML front matter object (null when there is none).
+const ws = resolveWritingSystem('seh', frontMatter);
+// { tag, name?, font?, direction?, keyboard? }: switch the font, text direction and keyboard to match.
+```
+
+Call `check` on each change (it parses the whole document, in milliseconds for a chapter). Resolution follows the spec order as far as it is implemented: front matter, then the built-in script defaults; a property with neither is left out, and `keyboard` comes only from front matter. `column` is not given yet. `node dist/cli.js --check file.md` prints the diagnostics as JSON lines on stderr, as `fwmd.lua` does, and exits 1 on an error.
 
 Render: `pandoc -f commonmark_x-smart-emoji-alerts-tex_math_dollars-definition_lists-task_lists-implicit_header_references -L filters/fwmd.lua -t html file.md`. Check: see the spec's "Check mode".
