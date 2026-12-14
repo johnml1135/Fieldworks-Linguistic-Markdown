@@ -2,7 +2,7 @@
 
 FWMD is a small dialect of Pandoc Markdown for linguistic analysis: text in any mix of languages, each span or block tagged with a BCP 47 `lang` that resolves to a writing system (font, direction, keyboard), plus interlinear glossed examples that are numbered and cross-referenced. A file is ordinary Markdown first, so it renders, edits and pastes in Motif, VS Code (Vern), Paratext 10 Studio, GitHub and journal pipelines; a checker gives line-numbered errors, which is what an AI author writing grammar guides for the Motif CLI needs. FieldWorks' data model gives the meaning, Motif refines it, Pandoc defines the syntax.
 
-```markdown
+````markdown
 ---
 fwmd: 1
 vernacular: seh
@@ -19,7 +19,7 @@ The Sena verb [ndapalita]{.v} means "I bought (it)".
 ```
 
 See example [(1)](#ex-palit).
-```
+````
 
 ## Conformance levels
 

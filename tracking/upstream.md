@@ -5,10 +5,10 @@ State as of 2026-12-14. "Not filed" means we have not opened it.
 | Item | Where | State |
 |---|---|---|
 | MEP: `lang`/`dir` on spans and divs, Pandoc-style attributes | MyST enhancement proposals (jupyter-book/mystmd discussions) | Not filed. Progress = mystmd pass rate in `fixtures/status.yaml`. |
-| mystmd: attributes on directives/roles | [mystmd #314](https://github.com/jupyter-book/mystmd/issues/314) | Open; related, to be linked from the MEP. |
-| mystmd: language attribute handling | [mystmd #1879](https://github.com/jupyter-book/mystmd/issues/1879) | Open; related, to be linked from the MEP. |
+| mystmd: "enable language to be specified and propagate this to the myst site" (`language` front matter; a comment suggests inline `<span lang>`) | [mystmd #314](https://github.com/jupyter-book/mystmd/issues/314) | Open since 2023-03, label enhancement, no maintainer decision. No RTL or font discussion. Link from the MEP. |
+| mystmd: multi-language content and translated pages | [mystmd #1879](https://github.com/jupyter-book/mystmd/issues/1879) | Open since 2025-02. Per-language builds, not inline language; related only. |
 | mystmd-lsp plugin-provider idea (lets a project register a checker) | mystmd-lsp | Idea only; assessed in mystmd-lsp-assess, nothing filed. |
-| Home for a MyST plugin if one is ever needed | myst-contrib / myst-plugins | Not requested. No plugin is written (ADR 0003). |
+| Home for a MyST plugin if one is ever needed | [myst-contrib/myst-plugins](https://github.com/myst-contrib/myst-plugins) (PR with example page; releases per plugin on GitHub, not npm) | Not requested. No plugin is written (ADR 0003). |
 | Pandoc LaTeX writer drops `lang` tags babel does not know (`seh` becomes bare text, no warning) | pandoc/pandoc | Not filed. `fwmd.lua` works around it with `\fwmdswitch`. |
 | Pandoc ODT and Typst writers keep only the primary subtag (`seh-fonipa-x-etic` becomes `seh`; `qaa-x-foo` becomes `qaa`) | pandoc/pandoc | Not filed. |
 | Pandoc JATS and ODT writers drop `dir` | pandoc/pandoc | Not filed. |
