@@ -1,21 +1,56 @@
 {
   "name": "markdown-it-fwmd",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "markdown-it plugin for FieldWorks Linguistic Markdown (FWMD)",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
+  "main": "dist/cjs/index.js",
+  "module": "dist/esm/index.js",
+  "types": "dist/cjs/index.d.ts",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./ws": {
+      "import": {
+        "types": "./dist/esm/ws.d.ts",
+        "default": "./dist/esm/ws.js"
+      },
+      "require": {
+        "types": "./dist/cjs/ws.d.ts",
+        "default": "./dist/cjs/ws.js"
+      }
+    },
+    "./check": {
+      "import": {
+        "types": "./dist/esm/check.d.ts",
+        "default": "./dist/esm/check.js"
+      },
+      "require": {
+        "types": "./dist/cjs/check.d.ts",
+        "default": "./dist/cjs/check.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
     "dist",
     "README.md",
     "LICENSE"
   ],
   "bin": {
-    "fwmd-html": "dist/cli.js"
+    "fwmd-html": "dist/cjs/cli.js"
   },
   "scripts": {
-    "build": "tsc",
-    "test": "tsc && node --test test/*.test.js",
-    "prepublishOnly": "npm run build && npm test"
+    "build": "node scripts/build.mjs",
+    "test": "npm run build && node --test test/*.test.js",
+    "prepublishOnly": "npm test"
   },
   "repository": {
     "type": "git",
@@ -33,13 +68,16 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "markdown-it": "^14.1.0",
+    "@types/markdown-it": "^14.1.2",
     "markdown-it-attrs": "^5.0.1",
     "markdown-it-bracketed-spans": "^1.0.3"
   },
   "devDependencies": {
-    "@types/markdown-it": "^14.1.2",
     "@types/node": "^22.0.0",
+    "markdown-it": "^14.1.0",
     "typescript": "^5.6.0"
+  },
+  "peerDependencies": {
+    "markdown-it": "^14.1.0"
   }
 }

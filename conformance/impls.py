@@ -9,7 +9,7 @@ DIALECT = ("commonmark_x-smart-emoji-alerts-tex_math_dollars-definition_lists"
            "-task_lists-implicit_header_references")
 PANDOC = os.environ.get("PANDOC", "pandoc")
 FILTER = ROOT / "filters" / "fwmd.lua"
-MDIT_CLI = ROOT / "packages" / "markdown-it-fwmd" / "dist" / "cli.js"
+MDIT_CLI = ROOT / "packages" / "markdown-it-fwmd" / "dist" / "cjs" / "cli.js"
 
 
 def run(cmd, **kw):

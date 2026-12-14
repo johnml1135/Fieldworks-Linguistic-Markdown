@@ -1,4 +1,7 @@
-// Writing-system resolution (spec L1). Steps 1 (front matter) and 4 (script defaults) only.
+// Writing-system resolution (spec L1). Steps 1 (front matter), 3 (likely script) and 4 (script defaults).
+// This module (and yaml.ts) must never import markdown-it: it is the './ws' entry point of the package.
+import { Meta, splitFrontMatter } from './yaml.js';
+
 export interface WsProps { name?: string; font?: string; direction?: string; keyboard?: string }
 export interface ResolvedWs { tag: string; name?: string; font?: string; direction?: 'ltr' | 'rtl'; keyboard?: string }
 
@@ -75,3 +78,13 @@ export function wsEntries(frontMatter: unknown): { [lowerTag: string]: WsProps }
 export function resolveWritingSystem(tag: string, frontMatter?: unknown): ResolvedWs {
   return resolveWs(wsEntries(frontMatter), tag);
 }
+
+/**
+ * The parsed YAML front matter of a document (null when there is none), for resolveWritingSystem().
+ * check() does not return it. `lines` is how many lines the front matter takes.
+ */
+export function parseFrontMatter(src: string): { frontMatter: Meta | null; lines: number } {
+  const { meta, lines } = splitFrontMatter(src);
+  return { frontMatter: meta, lines };
+}
+export type { Meta } from './yaml.js';

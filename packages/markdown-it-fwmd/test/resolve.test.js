@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { resolveWritingSystem, check, parseFrontMatter } = require('../dist/index');
+const { resolveWritingSystem, check, parseFrontMatter } = require('../dist/cjs/index');
 
 const fm = {
   'writing-systems': {

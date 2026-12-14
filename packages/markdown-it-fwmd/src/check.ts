@@ -1,8 +1,8 @@
 // check(): the FWMD checker for editors. Same codes, severities and lines as filters/fwmd.lua
 // in check mode (spec "Check mode"); the spec is the single source of the rules.
 import MarkdownIt from 'markdown-it';
-import { Ctx, fwmdSyntax } from './index';
-import { parseGloss, validTag } from './gloss';
+import { Ctx, fwmdSyntax } from './plugin.js';
+import { parseGloss, validTag } from './gloss.js';
 
 type Token = MarkdownIt.Token;
 
