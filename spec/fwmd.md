@@ -27,7 +27,7 @@ A file that uses none of the rest of this spec is L0 and reads as ordinary Markd
 
 ## L1. Language and writing systems
 
-**Front matter.** YAML at the top of the file.
+**Front matter.** YAML at the top of the file. The recommended file name extension is `.fw.md`: it ends in `.md`, so every Markdown tool opens it. The front matter `fwmd: 1` is the real marker; a file name is never required (R-L1-13).
 
 | Key | Meaning |
 |---|---|
@@ -49,6 +49,8 @@ The key names above (`writing-systems`, `direction`, LDML-style) are fixed by ow
 - R-L1-4: `.v` without `vernacular` is `fwmd.lang.no-vernacular`; `.a` without `analysis` is `fwmd.lang.no-analysis`. The element is left unchanged. (`l1-check-no-vernacular`)
 - R-L1-5: `.v` or `.a` together with `lang=`, or `.v` with `.a`, is `fwmd.lang.duplicate`. (`l1-check-duplicate-lang`)
 - R-L1-6: If `writing-systems` exists and a tag is neither listed nor the vernacular or analysis, the checker warns `fwmd.ws.undeclared`. The same test applies to the tag of a gloss tier (R-L2-11). (`l1-check-undeclared-ws`, `l2-check-gloss-undeclared-ws`)
+- R-L1-13: A file name never decides whether a file is FWMD. `.fw.md` is recommended, any name works, and a checker does not look at the name.
+- R-L1-12: Extension attributes and keys. An attribute FWMD does not define (for example Motif's `bold=on`, `custom-style=`, `field=`, `p6=..`) and a front matter key it does not define (for example `record:`) are preserved verbatim by any tool that rewrites a file. Rendering ignores them, except that Pandoc may honour `custom-style` for DOCX, and neither checker ever reports them. In HTML both implementations write an extension attribute as `data-<name>`. Their meaning belongs to the tool that wrote them; Motif's are defined in Motif's own spec. (`l1-extension-attributes`)
 - R-L1-11: BCP 47 tags are compared case-insensitively: against front matter keys, `vernacular`, `analysis`, and each other. The tag is written to the output as the author wrote it. (`l1-case-insensitive-tag`)
 - `ws=` from earlier Motif drafts is not accepted and has no alias.
 

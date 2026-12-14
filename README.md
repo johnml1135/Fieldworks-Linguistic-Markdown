@@ -1,5 +1,7 @@
 # FieldWorks Linguistic Markdown (FWMD)
 
+Name files `*.fw.md` (any name works; `fwmd: 1` in the front matter is the real marker).
+
 FWMD is a small dialect of Pandoc Markdown for linguistic analysis: text in any mix of languages, each span or block tagged with a BCP 47 `lang` that resolves to a writing system (font, direction, keyboard), plus interlinear glossed examples that are numbered and cross-referenced. A file is ordinary Markdown first, so it renders, edits and pastes in Motif, VS Code (Vern), Paratext 10 Studio, GitHub and journal pipelines; two checkers give line-numbered errors (one rule set, the same codes and severities): `fwmd.lua` for Pandoc and the Motif CLI, which is what an AI author writing grammar guides needs, and `markdown-it-fwmd` for editors. FieldWorks' data model gives the meaning, Motif refines it, Pandoc defines the syntax.
 
 ````markdown
