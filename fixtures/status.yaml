@@ -248,3 +248,15 @@ l3-link-path-forms:
   pandoc-fwmd: pass
   markdown-it-fwmd: pass
   mystmd: xfail
+l2-check-gloss-in-blockquote:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
+  mystmd: xfail
+l2-check-gloss-in-list-item:
+  pandoc-fwmd: pass
+  markdown-it-fwmd: pass
+  check-pandoc-fwmd: pass
+  check-markdown-it-fwmd: pass
+  mystmd: xfail

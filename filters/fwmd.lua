@@ -30,11 +30,12 @@ local function report(severity, code, line, message)
   diagnostics[#diagnostics + 1] = { seq = #diagnostics, severity = severity, code = code, line = line or 1, message = message }
 end
 
--- "path@10:6-10:23" -> 10, 6
+-- "path@10:6-10:23" -> 10, 6. A block inside a quote or list item has several ranges
+-- ("path@9:3-10:1;10:3-11:1"): the first one is where it starts.
 local function pos_of(el)
   local dp = el.attributes and el.attributes['data-pos']
   if not dp then return nil end
-  local l, c = dp:match('(%d+):(%d+)%-%d+:%d+$')
+  local l, c = dp:match('^.*@(%d+):(%d+)%-%d+:%d+')
   if l then return tonumber(l), tonumber(c) end
   return nil
 end
