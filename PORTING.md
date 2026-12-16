@@ -16,7 +16,7 @@ relative layout are unchanged.
 | `packages/fwmd-live` | CodeMirror 6 live editor (host-agnostic: no `vscode`, no `node:*`), its message protocol, pickers, harness. Whole. |
 | `packages/ui` | **Guide parts only**: `GuideView*`, `guide-*`, `sampleGuide.ts`, and what they import (`host`, `protocol`, `rpc`, `interlinear`, `multistr`, `status`, `reasons`, `sample`, `ws-text`). No `index.ts`, `primitives/`, SearchView, AnalysisPanel, RootFinder (left in vern). `package.json` lost its `.` export for that reason. |
 | `packages/fieldworks` | Whole (reads `.fwdata`; `project-index.ts` `guide()` at line 628 is the Guide reader; `test/guide.test.ts` + `test/fixtures/guide`). It was not split, to avoid editing code. |
-| `packages/engine` | **Not a copy.** A type-only extract (`types.ts`, `config/types.ts`, `config/vernacular.ts`, `internal/util.ts`, `keyboard/types.ts`, `roots/types.ts` verbatim) plus `src/search-stub.ts`, which stands in for the engine's search types (`WorkspaceOutcome` is opaque there). It exists only so `packages/ui` type-checks. It is the PanGloss seam, see below. |
+| `packages/engine` | **Not a copy.** A type-only extract (`types.ts`, `config/types.ts`, `config/vernacular.ts`, `internal/util.ts`, `keyboard/types.ts`, `roots/types.ts`, `search/run-line.ts` verbatim; `test/run-line.test.ts` runs as vitest project `engine-run-line`) plus `src/search-stub.ts`, which stands in for the engine's search types (`WorkspaceOutcome` is opaque there). It exists only so `packages/ui` type-checks. It is the PanGloss seam, see below. |
 | `packages/vscode` | The Guide / fwmd / live part of the VS Code extension: `src/features/guide*.ts`, `fwmd-*.ts`, root `src/fwmd-*`, `guide-*` and `*-live` tests, `open-documents*.ts`, `shown-documents*.ts`, `webview-panel.ts`, `picture-path*`, `webview/guide.tsx`, `webview/fwmd-editor.ts`, `vite.guide/fwmd.config.ts`, `syntaxes/fwmd.tmLanguage.json`, `language-configuration.json`, `test/suite`, `test/integration` Guide/live tests, fixtures. `extracts/` holds the `package.json` contributions (commands, menus, keybindings, settings, languages, grammars, views, customEditors) and the `extension.ts` wiring blocks, each with its line range. |
 | `scripts/` | `vendor-fwmd-fixtures.sh`, `vendor-fwmd-standard-fixtures.sh`, `readme-shots.guide.json` (the Guide shot). |
 | `docs/design/guide*.md`, `docs/walkthroughs/*` | Design notes and the Guide / live walkthroughs with their pictures (`docs/walkthroughs/img`), `docs/images/guide.png`. |
@@ -40,6 +40,9 @@ the Motif oracle binary, a real Guide, a live `.fwdata`). Under heavy machine lo
 `packages/markdown-it-fwmd` tests and the Python conformance tests are separate and untouched (`cd packages/markdown-it-fwmd && npm ci && npm test`; `pytest`).
 
 ## What does not
+
+- `packages/engine/test/live/fwmd-lang.test.ts` (copied unchanged) needs the real engine (`../segmenter.ts`, live serve) and is left out of the build and of vitest.
+- `packages/vscode/src/{features/grammar.test.ts,webview-bundles.test.ts}` and `test/suite/{shown.test.ts,walkthrough.test.ts,webview-driver.ts}` are mixed vern suites, copied unchanged for the deleter's sake; they are part of the non-compiling vscode part.
 
 - **`packages/vscode` does not compile and is not in `tsconfig.json` or `vitest.config.ts`.** It imports `@vern/engine`
   (the real one), `@vern/extract`, and vern files that were not copied (project session, grammar catalog, spell and
