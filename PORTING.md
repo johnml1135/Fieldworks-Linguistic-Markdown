@@ -98,3 +98,11 @@ after the idle pause, cancel superseded reads; #439 Live page push timer on a 1 
 #465 Guide preview: pass the project's writing systems to `renderGuideBlocks`; #466 Live Guide editor: draw glosses and
 languages with markdown-it-fwmd; #467 FWMD reader gaps against the standard's fixtures; #475 Guide preview: what the
 attribute allow-list drops; #477 (the live-ws-319 PR, included here); #480 live-job launches end "1 failing".
+
+## Older Guide work left on vern branches
+
+Not copied here. None of it was finished.
+
+- `fwmd-proto-a` (on GitHub): a first trial of showing a Guide formatted inside VS Code's own text editor, instead of in a web page.
+- `throttle-flag-439` (on GitHub): one test setting, `--disable-background-timer-throttling`. It stopped the typing tests from being slow in some runs; apply it if those tests run here.
+- Only in the WSL vern clone: `fwmd-before` (a small Guide export fixture), `page-timers-439` (the trial behind that setting) and `red/large-guide-status-381` (first tests for the "Checking this large Guide" message).
