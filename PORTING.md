@@ -34,7 +34,9 @@ npx tsc -b            # engine (type extract), fieldworks, fwmd, fwmd/test, fwmd
 npx vitest run        # projects: fieldworks, fwmd, fwmd-live, ui
 ```
 
-Results are in the commit that added this file's report (see the exact counts there). The existing
+Last run: `tsc -b` clean; vitest 32 of 33 runnable test files, 1137 tests passed, 134 skipped (4 files gated on a local Pandoc,
+the Motif oracle binary, a real Guide, a live `.fwdata`). Under heavy machine load one 5 s timeout in
+`fwmd-live/src/sync.test.ts` fired; it passes alone (see vern #306, a known flake). The existing
 `packages/markdown-it-fwmd` tests and the Python conformance tests are separate and untouched (`cd packages/markdown-it-fwmd && npm ci && npm test`; `pytest`).
 
 ## What does not
