@@ -1,0 +1,95 @@
+// EXTRACT of packages/vscode/src/extension.ts at vern guide-export (cd6691e7). Not compilable; each block is headed with its line range.
+
+// ---- extension.ts:30,33 ----
+import { type FwmdEditorApi, register as registerFwmdEditor } from "./features/fwmd-editor.ts";
+import { register as registerFwmdMarkdown } from "./features/fwmd-markdown.ts";
+import { type GuideApi, register as registerGuide } from "./features/guide.ts";
+import { projectOf } from "./features/guide-source.ts";
+
+// ---- extension.ts:52,53 ----
+import { OpenDocuments } from "./open-documents.ts";
+import { connectOpenDocuments } from "./open-documents-adapter.ts";
+
+// ---- extension.ts:112,118 ----
+  lastAnalysis(): WordAnalysis | undefined;
+  /** The word list a selection or the whole-document command produced. */
+  lastSelection(): SelectionState | undefined;
+  /** The Grammar Guide viewer, working copies and editor (features/guide.ts). */
+  readonly guide: GuideApi;
+  /** The live-preview custom editor for `*.fw.md` (features/fwmd-editor.ts). */
+  readonly fwmdEditor: FwmdEditorApi;
+
+// ---- extension.ts:300,303 ----
+    onLog: (line) => output.appendLine(line),
+    onChange: render,
+    // The edge into ready for a project: the Guide preview can now run the checks it had to skip.
+    onReady: () => engineReady.fire(),
+
+// ---- extension.ts:931,991 ----
+  };
+
+  // The open documents: one record each, fed by the one adapter (#468). Only Grammar Guides for now; spell, hover and
+  // the language lens widen what is accepted when they move onto it.
+  const openDocuments = new OpenDocuments<vscode.TextDocument>({
+    log: (line) => output.appendLine(line),
+  });
+  context.subscriptions.push({ dispose: () => openDocuments.dispose() });
+  const guide = registerGuide(context, {
+    shown,
+    docs: openDocuments,
+    log: (line) => output.appendLine(line),
+    index: () => session.index,
+    grammars: () => ({
+      // Only what is already open: a Guide check never opens a project or starts a serve.
+      catalog: catalogOf(openGrammar(), extraProjects),
+      ...defaultOf(),
+      loadedEngine: (p) => engineSession.readyEngine(p),
+      indexOf: (p) => grammarOf(p)?.index,
+    }),
+    queries: () => ({
+      catalog: catalogOf(openGrammar(), extraProjects),
+      ...defaultOf(),
+      // Loaded engines only, like the interlinear checks: a Guide never starts a serve.
+      loadedDeps: (p) => {
+        const engine = engineSession.readyEngine(p);
+        const lexicon = grammarOf(p)?.index;
+        return engine && lexicon ? { engine, lexicon } : undefined;
+      },
+      corpus: (signal) => search.corpus(signal),
+    }),
+    // "Run checks" in a Guide: the one place a Guide starts an engine, on the person's say-so.
+    startEngine: async (p) => (await ensureEngine(p)) !== undefined,
+    projectPath: project,
+    onProjectChanged: projectChanged.event,
+    onEngineReady: engineReady.event,
+  });
+
+  // After the readers are registered: opening the documents already open runs their consumers.
+  context.subscriptions.push(
+    connectOpenDocuments(openDocuments, shown, (d) => d.languageId === "fwmd"),
+  );
+
+  registerFwmdMarkdown(context);
+  const fwmdEditor = registerFwmdEditor(context, {
+    project: () => (session.index ? projectOf(session.index) : undefined),
+    queryResults: (doc) => guide.queryResults(doc),
+    index: () => session.index,
+    analyze: async (word) => {
+      const engine = await engineFor();
+      if (!engine.ok) return { ok: false, message: engine.error.message };
+      const r = await engine.value.analyze(word, { detail: "full" });
+      return r.ok ? { ok: true, value: r.value } : { ok: false, message: r.error.message };
+    },
+    glossLabels: (doc) => guide.glossLabels(doc),
+    omittedFindings: (doc) => guide.omittedFindings(doc),
+    checking: (doc) => guide.checking(doc),
+    onCheckingChanged: guide.onCheckingChanged,
+    onQueriesChanged: guide.onQueriesChanged,
+  });
+
+
+// ---- extension.ts:1031,1034 ----
+    getPanGloss: () => panGloss.get(),
+    onDidChangePanGloss: panGlossChanged.event,
+    guide,
+    fwmdEditor,

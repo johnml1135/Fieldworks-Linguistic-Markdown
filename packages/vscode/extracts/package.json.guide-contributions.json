@@ -1,0 +1,300 @@
+{
+  "_note": "Extract of packages/vscode/package.json at the vern source sha: only entries that mention guide, fwmd or .fw.md. Not a loadable manifest.",
+  "contributes": {
+    "commands": [
+      {
+        "command": "vern.guide.open",
+        "title": "Vern: Open Guide Section (read only)"
+      },
+      {
+        "command": "vern.guide.startWorkingCopy",
+        "title": "Vern: Start Guide working copy from this section"
+      },
+      {
+        "command": "vern.guide.newWorkingCopy",
+        "title": "Vern: New Guide working copy"
+      },
+      {
+        "command": "vern.guide.openPreview",
+        "title": "Vern: Open Guide Preview to the Side",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "vern.guide.run",
+        "title": "Vern: Run Guide Checks and Queries",
+        "icon": "$(play)"
+      },
+      {
+        "command": "vern.guide.insertLink",
+        "title": "Vern: Insert Link to a Project Item"
+      },
+      {
+        "command": "vern.guide.exportExamples",
+        "title": "Vern: Export Guide with Numbered Examples (Pandoc)"
+      },
+      {
+        "command": "vern.fwmd.pick.link",
+        "title": "Vern: Link to a Guide section, text or entry (live editor)"
+      },
+      {
+        "command": "vern.fwmd.pick.morphemes",
+        "title": "Vern: Pick the morphemes of a word (live editor)"
+      },
+      {
+        "command": "vern.fwmd.pick.gloss",
+        "title": "Vern: Pick the gloss of a morpheme (live editor)"
+      },
+      {
+        "command": "vern.fwmd.pick.picture",
+        "title": "Vern: Insert a picture from a file (live editor)"
+      },
+      {
+        "command": "vern.fwmd.openLive",
+        "title": "Vern: Open Guide in the live editor (preview)"
+      },
+      {
+        "command": "vern.fwmd.openText",
+        "title": "Vern: Reopen Guide as text"
+      }
+    ],
+    "configuration": {
+      "properties": {
+        "vern.vernacular.color": {
+          "type": "string",
+          "default": "fern",
+          "anyOf": [
+            {
+              "enum": [
+                "fern",
+                "theme",
+                "none"
+              ],
+              "enumDescriptions": [
+                "Fern green: the colour `vern.vernacularForeground`, a green that passes WCAG AA on the default light, dark and high-contrast themes.",
+                "The green your theme already uses for added files (`gitDecoration.addedResourceForeground`, the colour `vern.vernacularThemeForeground`). If the theme does not define it, VS Code's own default for it applies.",
+                "No colour: mark vernacular text with bold, italic, underline or a font only."
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}$",
+              "description": "A colour as #rrggbb."
+            }
+          ],
+          "markdownDescription": "Colour of vernacular text (spans in one of the open project's vernacular writing systems, such as Tamil in a `.fw.md` Guide file; not the analysis language) in Vern documents: `fern` (default), `theme`, `none` or a `#rrggbb` colour. Applies at once, no reload. Precedence, highest first: the project file `.pangloss/pangloss.config.json` (`vernacular.color`), workspace settings, user settings, the default. The fern and theme colours can be overridden in `workbench.colorCustomizations` (`vern.vernacularForeground`, `vern.vernacularThemeForeground`). Independent of `#vern.languageLens.enabled#` and the two combine. In a document over 200,000 characters only the visible lines are marked. Run *Vern: Configure Vernacular Font* to choose with a preview."
+        },
+        "vern.guide.workingCopyFolder": {
+          "type": "string",
+          "default": "guide-working-copies",
+          "description": "Folder for Guide working copies (*.fw.md): relative to the workspace folder, or absolute."
+        },
+        "vern.analysis.documentSelector": {
+          "type": "array",
+          "default": [
+            {
+              "language": "fwmd"
+            },
+            {
+              "language": "markdown"
+            },
+            {
+              "language": "plaintext"
+            },
+            {
+              "pattern": "**/*.fw.md"
+            },
+            {
+              "pattern": "**/*.md"
+            },
+            {
+              "pattern": "**/*.markdown"
+            },
+            {
+              "pattern": "**/*.txt"
+            },
+            {
+              "pattern": "**/*.usfm"
+            },
+            {
+              "pattern": "**/*.sfm"
+            }
+          ],
+          "items": {
+            "type": "object",
+            "properties": {
+              "language": {
+                "type": "string"
+              },
+              "scheme": {
+                "type": "string"
+              },
+              "pattern": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "Documents whose words are vernacular, as VS Code document filters. The analysis panel, hover, cursor tracking and spell check work on these. The default is prose and scripture: plain text, Markdown and USFM files (Words and Search also read XML, JSON and code files, which spell check leaves alone unless you add them here). In .fw.md files only [text]{.v}, [text]{lang=..} spans and ::: {lang=..} blocks count; unmarked text has no language. A {.v} span or a `vernacular:` in the front matter names the language; a {.v} span with no `vernacular:` there is an error and counts as no language."
+        }
+      }
+    },
+    "languages": [
+      {
+        "id": "fwmd",
+        "aliases": [
+          "FieldWorks Markdown",
+          "fwmd"
+        ],
+        "filenamePatterns": [
+          "*.fw.md"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "fwmd",
+        "scopeName": "text.fwmd",
+        "path": "./syntaxes/fwmd.tmLanguage.json"
+      }
+    ],
+    "views": {
+      "vern": [
+        {
+          "id": "vern.searchView",
+          "name": "Search",
+          "type": "webview",
+          "contextualTitle": "Vern"
+        },
+        {
+          "id": "vern.words",
+          "name": "Words",
+          "contextualTitle": "Vern"
+        },
+        {
+          "id": "vern.rootFinder",
+          "name": "Root finder",
+          "type": "webview",
+          "contextualTitle": "Vern"
+        },
+        {
+          "id": "vern.guide",
+          "name": "Grammar Guide",
+          "contextualTitle": "Vern"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "vern.guide",
+        "contents": "No Grammar Guide yet. Pick a FieldWorks project that has one.\n[Pick Project](command:vern.pickProject)\n[New Guide working copy](command:vern.guide.newWorkingCopy)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "vern.fwmd.pick.link",
+        "key": "ctrl+k ctrl+shift+h",
+        "mac": "cmd+k cmd+shift+h",
+        "when": "activeCustomEditorId == vern.fwmdLive"
+      },
+      {
+        "command": "vern.fwmd.pick.morphemes",
+        "key": "ctrl+k ctrl+shift+m",
+        "mac": "cmd+k cmd+shift+m",
+        "when": "activeCustomEditorId == vern.fwmdLive"
+      },
+      {
+        "command": "vern.fwmd.pick.gloss",
+        "key": "ctrl+k ctrl+shift+e",
+        "mac": "cmd+k cmd+shift+e",
+        "when": "activeCustomEditorId == vern.fwmdLive"
+      },
+      {
+        "command": "vern.fwmd.pick.picture",
+        "key": "ctrl+k ctrl+shift+p",
+        "mac": "cmd+k cmd+shift+p",
+        "when": "activeCustomEditorId == vern.fwmdLive"
+      }
+    ],
+    "menus": {
+      "view/item/context": [
+        {
+          "command": "vern.guide.startWorkingCopy",
+          "when": "view == vern.guide",
+          "group": "inline"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "vern.guide.openPreview",
+          "when": "editorLangId == fwmd",
+          "group": "navigation"
+        },
+        {
+          "command": "vern.guide.run",
+          "when": "editorLangId == fwmd && resourceScheme == file",
+          "group": "navigation"
+        },
+        {
+          "command": "vern.fwmd.openLive",
+          "when": "resourceFilename =~ /\\.fw\\.md$/ && activeCustomEditorId != vern.fwmdLive",
+          "group": "navigation"
+        },
+        {
+          "command": "vern.fwmd.openText",
+          "when": "activeCustomEditorId == vern.fwmdLive",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "vern.guide.insertLink",
+          "when": "editorLangId == fwmd",
+          "group": "1_modification"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "vern.fwmd.pick.link",
+          "when": "activeCustomEditorId == vern.fwmdLive"
+        },
+        {
+          "command": "vern.fwmd.pick.morphemes",
+          "when": "activeCustomEditorId == vern.fwmdLive"
+        },
+        {
+          "command": "vern.fwmd.pick.gloss",
+          "when": "activeCustomEditorId == vern.fwmdLive"
+        },
+        {
+          "command": "vern.fwmd.pick.picture",
+          "when": "activeCustomEditorId == vern.fwmdLive"
+        },
+        {
+          "command": "vern.guide.open",
+          "when": "false"
+        }
+      ]
+    },
+    "customEditors": [
+      {
+        "viewType": "vern.fwmdLive",
+        "displayName": "Vern: Live Guide editor (preview)",
+        "selector": [
+          {
+            "filenamePattern": "*.fw.md"
+          }
+        ],
+        "priority": "option"
+      }
+    ]
+  },
+  "activationEvents": [],
+  "scripts": {
+    "build": "node build.mjs && vite build --config vite.webview.config.ts && vite build --config vite.guide.config.ts && vite build --config vite.fwmd.config.ts && vite build --config vite.search.config.ts && vite build --config vite.roots.config.ts"
+  },
+  "dependencies": {
+    "@vern/fwmd": "*",
+    "@vern/fwmd-live": "*"
+  },
+  "devDependencies": {}
+}

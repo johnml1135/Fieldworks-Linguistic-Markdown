@@ -1,0 +1,10 @@
+{
+  "dir": "docs/images",
+  "shots": [
+    {
+      "name": "guide",
+      "crop": "1440x830+0+36"
+    }
+  ],
+  "_note": "Extract of scripts/readme-shots.json: the Guide shot only (docs/images/guide.png)."
+}

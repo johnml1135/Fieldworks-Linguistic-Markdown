@@ -1,0 +1,11 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/engine" },
+    { "path": "packages/fieldworks" },
+    { "path": "packages/fwmd" },
+    { "path": "packages/fwmd/test" },
+    { "path": "packages/fwmd-live" },
+    { "path": "packages/ui" }
+  ]
+}

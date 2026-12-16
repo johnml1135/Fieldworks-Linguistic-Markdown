@@ -1,0 +1,25 @@
+{
+  "name": "fwmd-guide-editor-parked",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Parked workspace: vern's Grammar Guide work (fwmd, fwmd-live, Guide UI, VS Code part). See PORTING.md.",
+  "engines": { "node": ">=24" },
+  "workspaces": [
+    "packages/engine",
+    "packages/fieldworks",
+    "packages/fwmd",
+    "packages/fwmd-live",
+    "packages/ui"
+  ],
+  "scripts": {
+    "typecheck": "tsc -b",
+    "test:unit": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "happy-dom": "^21.0.4",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

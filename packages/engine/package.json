@@ -1,0 +1,13 @@
+{
+  "name": "@vern/engine",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Type-only extract of vern's PanGloss engine seam; see PORTING.md.",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  }
+}
