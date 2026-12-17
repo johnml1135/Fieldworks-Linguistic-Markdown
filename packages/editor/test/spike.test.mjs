@@ -53,13 +53,23 @@ function findTextOffset(doc, needle) {
   return found;
 }
 
+function collectTsFiles(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) collectTsFiles(full, out);
+    else if (entry.name.endsWith('.ts')) out.push(full);
+  }
+  return out;
+}
+
 test('0. Headless boundary: src/ has zero vscode, node:*, or react imports', () => {
-  const files = fs.readdirSync(srcDir).filter((f) => f.endsWith('.ts'));
-  assert.ok(files.length > 0);
+  const files = collectTsFiles(srcDir);
+  assert.ok(files.length >= 10);
   for (const f of files) {
-    const content = fs.readFileSync(path.join(srcDir, f), 'utf8');
-    assert.equal(/\bfrom\s+['"](?:vscode|node:[^'"]+|react)['"]/.test(content), false, `Forbidden import in ${f}`);
-    assert.equal(/\brequire\(['"](?:vscode|node:[^'"]+|react)['"]\)/.test(content), false, `Forbidden require in ${f}`);
+    const content = fs.readFileSync(f, 'utf8');
+    const rel = path.relative(srcDir, f);
+    assert.equal(/\bfrom\s+['"](?:vscode|node:[^'"]+|react)['"]/.test(content), false, `Forbidden import in ${rel}`);
+    assert.equal(/\brequire\(['"](?:vscode|node:[^'"]+|react)['"]\)/.test(content), false, `Forbidden require in ${rel}`);
   }
 });
 
@@ -300,6 +310,40 @@ test('5. Merge conflict detection refuses outside fences and ignores inside fenc
   if (res2.ok) {
     assert.equal(serializeFwmd(res2.doc, res2).markdown, insideFence);
   }
+
+  const setextH1 = 'Heading\n=======\n\nBody text.\n';
+  assert.equal(detectMergeConflict(setextH1), null);
+  const res3 = parseFwmd(setextH1);
+  assert.equal(res3.ok, true);
+  if (res3.ok) {
+    assert.equal(serializeFwmd(res3.doc, res3).markdown, setextH1);
+  }
+});
+
+test('5b. Edited table preserves column alignment colons while untouched tables stay byte-identical', () => {
+  const src = [
+    '|  untouched  |  right  |',
+    '|:------------|--------:|',
+    '|  a          |  b      |',
+    '',
+    '| L | C | R | N |',
+    '|:---|:---:|---:|---|',
+    '| 1 | 2 | 3 | 4 |',
+  ].join('\n');
+
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  const pos = findTextOffset(parsed.doc, '2');
+  assert.ok(pos > 0);
+  const state = EditorState.create({ schema: fwmdSchema, doc: parsed.doc });
+  const tr = state.tr.insertText('two', pos, pos + 1);
+  const next = state.apply(tr);
+  const serialized = serializeFwmd(next.doc, parsed);
+
+  assert.ok(serialized.markdown.startsWith('|  untouched  |  right  |\n|:------------|--------:|\n|  a          |  b      |'));
+  assert.ok(serialized.markdown.includes('| L | C | R | N |\n| :--- | :---: | ---: | --- |\n| 1 | two | 3 | 4 |'));
 });
 
 test('6. SourceMap accuracy across RTL Arabic, Tamil, .v/.a/lang=, guid= links, bold, emoji/surrogates, CRLF + BOM, and post-edit shifting', () => {

@@ -5,7 +5,21 @@ import { type AttrPair, toDomFwmdAttrs } from './attrs.js';
 const tables = tableNodes({
   tableGroup: 'block',
   cellContent: 'block+',
-  cellAttributes: {},
+  cellAttributes: {
+    align: {
+      default: null,
+      getFromDOM(dom) {
+        const el = dom as { style?: { textAlign?: string }; getAttribute?: (name: string) => string | null };
+        const align = el.style?.textAlign || el.getAttribute?.('align');
+        return align === 'left' || align === 'center' || align === 'right' ? align : null;
+      },
+      setDOMAttr(value, attrs) {
+        if (value === 'left' || value === 'center' || value === 'right') {
+          attrs.style = attrs.style ? `${attrs.style}; text-align: ${value}` : `text-align: ${value}`;
+        }
+      },
+    },
+  },
 });
 
 const nodes: Record<string, NodeSpec> = {

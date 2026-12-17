@@ -51,7 +51,9 @@ export interface MergeConflictError {
 export type ParseResult = ParsedDoc | MergeConflictError;
 
 const FM_RE = /^---[ \t]*\n([\s\S]*?)\n(?:---|\.\.\.)[ \t]*(?:\n|$)/;
-const CONFLICT_RE = /^(?:<{7}(?:[ \t]|$)|={7}[ \t]*$|>{7}(?:[ \t]|$))/;
+const CONFLICT_OPEN_RE = /^<{7}(?:[ \t]|$)/;
+const CONFLICT_SEP_RE = /^={7}[ \t]*$/;
+const CONFLICT_CLOSE_RE = /^>{7}(?:[ \t]|$)/;
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_RE = /^ {0,3}(`+|~+)[ \t]*$/;
 
@@ -64,14 +66,15 @@ function getParser(): MarkdownIt {
 }
 
 /**
- * Checks for Git merge conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`) at the start
- * of any line outside fenced code blocks. Returns 1-based line number or `null`.
+ * Checks for paired Git merge conflict blocks (`<<<<<<<` … `=======` … `>>>>>>>`) at the start
+ * of lines outside fenced code blocks. Returns the 1-based start line or `null`.
  */
 export function detectMergeConflict(src: string): number | null {
   const clean = src.startsWith('\uFEFF') ? src.slice(1) : src;
   const lines = clean.split(/\r?\n/);
   let fenceChar: string | null = null;
   let fenceLen = 0;
+  const conflictStack: { startLine: number; sawSep: boolean }[] = [];
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -95,8 +98,19 @@ export function detectMergeConflict(src: string): number | null {
       }
     }
 
-    if (CONFLICT_RE.test(line)) {
-      return i + 1;
+    if (CONFLICT_OPEN_RE.test(line)) {
+      conflictStack.push({ startLine: i + 1, sawSep: false });
+      continue;
+    }
+    if (conflictStack.length > 0 && CONFLICT_SEP_RE.test(line)) {
+      conflictStack[conflictStack.length - 1].sawSep = true;
+      continue;
+    }
+    if (conflictStack.length > 0 && CONFLICT_CLOSE_RE.test(line)) {
+      const top = conflictStack.pop()!;
+      if (top.sawSep) {
+        return top.startLine;
+      }
     }
   }
   return null;
@@ -312,6 +326,9 @@ function parseTable(cur: TokenCursor): PmNode {
         if (ct.type === 'th_open' || ct.type === 'td_open') {
           const isHeader = ct.type === 'th_open';
           const cellClose = isHeader ? 'th_close' : 'td_close';
+          const style = ct.attrGet('style') || '';
+          const alignMatch = /text-align\s*:\s*(left|center|right)/i.exec(style);
+          const align = alignMatch ? (alignMatch[1].toLowerCase() as 'left' | 'center' | 'right') : null;
           cur.idx++;
           let inlineNodes: PmNode[] = [];
           while (cur.idx < cur.tokens.length && cur.tokens[cur.idx].type !== cellClose) {
@@ -323,7 +340,7 @@ function parseTable(cur: TokenCursor): PmNode {
           if (cur.idx < cur.tokens.length && cur.tokens[cur.idx].type === cellClose) cur.idx++;
           const para = fwmdSchema.nodes.paragraph.create(null, inlineNodes);
           const cellType = isHeader ? fwmdSchema.nodes.table_header : fwmdSchema.nodes.table_cell;
-          cells.push(cellType.create(null, para));
+          cells.push(cellType.create(align ? { align } : null, para));
         } else {
           cur.idx++;
         }

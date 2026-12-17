@@ -317,12 +317,23 @@ export function serializeBlock(node: PmNode): string {
       for (let r = 0; r < node.childCount; r++) {
         const row = node.child(r);
         const cells: string[] = [];
+        const aligns: (string | null)[] = [];
         for (let c = 0; c < row.childCount; c++) {
-          cells.push(serializeTableCell(row.child(c)));
+          const cell = row.child(c);
+          cells.push(serializeTableCell(cell));
+          if (r === 0) {
+            const span = Math.max(1, Number(cell.attrs.colspan) || 1);
+            const a = cell.attrs.align;
+            const normAlign = a === 'left' || a === 'center' || a === 'right' ? a : null;
+            for (let s = 0; s < span; s++) aligns.push(normAlign);
+          }
         }
         rows.push(`| ${cells.join(' | ')} |`);
         if (r === 0) {
-          rows.push(`| ${cells.map(() => '---').join(' | ')} |`);
+          const seps = aligns.map((a) =>
+            a === 'left' ? ':---' : a === 'center' ? ':---:' : a === 'right' ? '---:' : '---',
+          );
+          rows.push(`| ${seps.join(' | ')} |`);
         }
       }
       return rows.join('\n');
