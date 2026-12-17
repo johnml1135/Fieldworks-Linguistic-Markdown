@@ -2,6 +2,7 @@ export interface WritingSystemOverride {
   name?: string;
   font?: string;
   direction?: 'ltr' | 'rtl';
+  fontSizeScale?: number;
   keyboard?: string;
 }
 
@@ -28,6 +29,29 @@ interface ProviderEntry {
 
 function cleanStr(value: unknown): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+function cleanScale(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+export function applyFontSizeScales(
+  overrides: Record<string, WritingSystemOverride>,
+  scales: Record<string, unknown> | undefined,
+): Record<string, WritingSystemOverride> {
+  const result: Record<string, WritingSystemOverride> = {};
+  for (const [tag, props] of Object.entries(overrides)) {
+    result[tag.toLowerCase()] = { ...props };
+  }
+  if (!scales || typeof scales !== 'object') return result;
+
+  for (const [tag, rawScale] of Object.entries(scales)) {
+    const scale = cleanScale(rawScale);
+    if (scale === undefined) continue;
+    const key = tag.toLowerCase();
+    result[key] = { ...result[key], fontSizeScale: scale };
+  }
+  return result;
 }
 
 /**
@@ -86,11 +110,13 @@ export class WsRegistry {
         const font = cleanStr(raw.font) ?? prev.font;
         const direction =
           raw.direction === 'ltr' || raw.direction === 'rtl' ? raw.direction : prev.direction;
+        const fontSizeScale = cleanScale(raw.fontSizeScale) ?? prev.fontSizeScale;
         const keyboard = cleanStr(raw.keyboard) ?? prev.keyboard;
         const next: WritingSystemOverride = {};
         if (name !== undefined) next.name = name;
         if (font !== undefined) next.font = font;
         if (direction !== undefined) next.direction = direction;
+        if (fontSizeScale !== undefined) next.fontSizeScale = fontSizeScale;
         if (keyboard !== undefined) next.keyboard = keyboard;
         merged[key] = next;
       }

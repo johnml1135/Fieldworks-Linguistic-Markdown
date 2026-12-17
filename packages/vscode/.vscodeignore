@@ -2,5 +2,6 @@ src/
 test/
 build.mjs
 tsconfig.json
+tsconfig.webview.json
 dist/*.map
 node_modules/

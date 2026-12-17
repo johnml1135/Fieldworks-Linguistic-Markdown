@@ -1,31 +1,148 @@
 import * as vscode from 'vscode';
 import type { FwmdApi } from './api.js';
 import { FwmdDiagnostics } from './diagnostics.js';
+import { FWMD_LIVE_VIEW_TYPE, FwmdCustomEditorProvider } from './live-editor.js';
+import { CustomBlockRegistry, PickerRegistry } from './live-registries.js';
 import { hasFwmdMarker } from './marker.js';
 import { createFwmdMarkdownExtender } from './preview.js';
-import { WsRegistry } from './ws-registry.js';
+import { applyFontSizeScales, WsRegistry } from './ws-registry.js';
 
 export type {
+  ActiveSpanInfo,
+  CustomBlockRenderRequest,
+  CustomBlockRenderResult,
+  CustomBlockRenderer,
   FwmdApi,
+  PickerContext,
+  PickerKind,
+  PickerProvider,
+  PickerRequest,
+  PickerResult,
   WritingSystemMap,
   WritingSystemOverride,
   WritingSystemProvider,
 } from './api.js';
 
+function activeTabUri(): vscode.Uri | undefined {
+  const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+  const candidate = (input as { uri?: unknown } | undefined)?.uri;
+  return candidate instanceof vscode.Uri ? candidate : undefined;
+}
+
+function getFontSizeScales(): Record<string, unknown> | undefined {
+  return vscode.workspace.getConfiguration('fwmd').get<Record<string, unknown>>('fontSizeScales');
+}
+
 export function activate(context: vscode.ExtensionContext): FwmdApi {
   const registry = new WsRegistry();
+  const pickerRegistry = new PickerRegistry();
+  const customBlockRegistry = new CustomBlockRegistry();
   const wsChanged = new vscode.EventEmitter<void>();
   const diagnostics = new FwmdDiagnostics(context.extensionPath);
 
+  const statusBarItem = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Right,
+    100,
+  );
+  statusBarItem.command = 'fwmd.openText';
+
+  const openAsText = async (arg?: unknown) => {
+    const target =
+      arg instanceof vscode.Uri
+        ? arg
+        : activeTabUri() ?? vscode.window.activeTextEditor?.document.uri;
+    if (!target) return;
+    liveEditor.allowTextEditor(target);
+    await vscode.commands.executeCommand('vscode.openWith', target, 'default');
+  };
+
+  const liveEditor = new FwmdCustomEditorProvider({
+    extensionUri: context.extensionUri,
+    getWritingSystems: (docUri) =>
+      applyFontSizeScales(registry.getOverrides(docUri), getFontSizeScales()),
+    pickerRegistry,
+    customBlockRegistry,
+    statusBarItem,
+    onOpenAsText: openAsText,
+  });
+
   const registrySub = registry.onDidChange(() => {
     wsChanged.fire();
+    liveEditor.refreshWritingSystems();
     void vscode.commands.executeCommand('markdown.preview.refresh').then(
       undefined,
       () => undefined,
     );
   });
 
-  context.subscriptions.push(registry, registrySub, wsChanged, diagnostics);
+  const configSub = vscode.workspace.onDidChangeConfiguration((e) => {
+    if (e.affectsConfiguration('fwmd.fontSizeScales')) {
+      liveEditor.refreshWritingSystems();
+    }
+  });
+
+  const providerSub = vscode.window.registerCustomEditorProvider(
+    FWMD_LIVE_VIEW_TYPE,
+    liveEditor,
+    {
+      webviewOptions: { retainContextWhenHidden: true },
+      supportsMultipleEditorsPerDocument: true,
+    },
+  );
+
+  const commandSubs: vscode.Disposable[] = [
+    vscode.commands.registerCommand('fwmd.openLive', async (arg?: unknown) => {
+      const target =
+        arg instanceof vscode.Uri
+          ? arg
+          : vscode.window.activeTextEditor?.document.uri ?? activeTabUri();
+      if (!target) return;
+      await vscode.commands.executeCommand('vscode.openWith', target, FWMD_LIVE_VIEW_TYPE);
+    }),
+    vscode.commands.registerCommand('fwmd.openText', openAsText),
+    vscode.commands.registerCommand('fwmd.toggleVernacular', () => {
+      if (!liveEditor.runCommand('toggleVernacular')) {
+        void vscode.window.showInformationMessage(
+          'Open a document in the FieldWorks Markdown Live Editor first.',
+        );
+      }
+    }),
+    vscode.commands.registerCommand('fwmd.toggleAnalysis', () => {
+      if (!liveEditor.runCommand('toggleAnalysis')) {
+        void vscode.window.showInformationMessage(
+          'Open a document in the FieldWorks Markdown Live Editor first.',
+        );
+      }
+    }),
+    vscode.commands.registerCommand('fwmd.exitSpan', () => {
+      if (!liveEditor.runCommand('exitSpan')) {
+        void vscode.window.showInformationMessage(
+          'Open a document in the FieldWorks Markdown Live Editor first.',
+        );
+      }
+    }),
+    vscode.commands.registerCommand('fwmd.insertGloss', () => {
+      if (!liveEditor.runCommand('insertGloss')) {
+        void vscode.window.showInformationMessage(
+          'Open a document in the FieldWorks Markdown Live Editor first.',
+        );
+      }
+    }),
+  ];
+
+  context.subscriptions.push(
+    registry,
+    pickerRegistry,
+    customBlockRegistry,
+    registrySub,
+    configSub,
+    wsChanged,
+    diagnostics,
+    statusBarItem,
+    liveEditor,
+    providerSub,
+    ...commandSubs,
+  );
 
   const extendMarkdownIt = createFwmdMarkdownExtender((docUri) => registry.getOverrides(docUri));
 
@@ -37,6 +154,16 @@ export function activate(context: vscode.ExtensionContext): FwmdApi {
     },
     onDidChangeWritingSystems: wsChanged.event,
     hasFwmdMarker,
+    registerPicker(kind, provider) {
+      return new vscode.Disposable(pickerRegistry.register(kind, provider).dispose);
+    },
+    registerCustomBlockRenderer(language, renderer) {
+      return new vscode.Disposable(customBlockRegistry.register(language, renderer).dispose);
+    },
+    getActiveWritingSystem: () => liveEditor.getActiveWritingSystem(),
+    onDidChangeActiveWritingSystem: liveEditor.onDidChangeActiveWritingSystem,
+    getVisibleLiveDocuments: () => liveEditor.getVisibleLiveDocuments(),
+    onDidChangeVisibleLiveDocuments: liveEditor.onDidChangeVisibleLiveDocuments,
   };
 }
 

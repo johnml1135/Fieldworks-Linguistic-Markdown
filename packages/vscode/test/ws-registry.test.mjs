@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { loadTs } from './_load.mjs';
 
-const { WsRegistry } = loadTs('src/ws-registry.ts');
+const { WsRegistry, applyFontSizeScales } = loadTs('src/ws-registry.ts');
 
 test('WsRegistry merges overrides case-insensitively and fires onDidChange', () => {
   const reg = new WsRegistry();
@@ -95,6 +95,33 @@ test('WsRegistry isolates a throwing provider without breaking other providers',
 
   assert.deepEqual(reg.getOverrides('file:///doc.fw.md'), {
     seh: { font: 'Andika' },
+  });
+  reg.dispose();
+});
+
+test('WsRegistry preserves fontSizeScale and applyFontSizeScales merges config scales', () => {
+  const reg = new WsRegistry();
+  reg.registerWritingSystems({
+    getWritingSystems: () => ({
+      ar: { font: 'Scheherazade New', direction: 'rtl', fontSizeScale: 1.2 },
+      seh: { font: 'Andika' },
+    }),
+  });
+
+  const base = reg.getOverrides('file:///doc.fw.md');
+  assert.equal(base.ar.fontSizeScale, 1.2);
+
+  const merged = applyFontSizeScales(base, {
+    AR: 1.35,
+    ta: 1.1,
+    invalidZero: 0,
+    invalidNeg: -1,
+    invalidStr: '1.5',
+  });
+  assert.deepEqual(merged, {
+    ar: { font: 'Scheherazade New', direction: 'rtl', fontSizeScale: 1.35 },
+    seh: { font: 'Andika' },
+    ta: { fontSizeScale: 1.1 },
   });
   reg.dispose();
 });

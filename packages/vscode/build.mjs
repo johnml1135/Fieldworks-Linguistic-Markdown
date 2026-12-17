@@ -20,4 +20,13 @@ await Promise.all([
     entryPoints: ['src/check-worker.ts'],
     outfile: 'dist/check-worker.cjs',
   }),
+  build({
+    entryPoints: ['src/webview/main.ts'],
+    outfile: 'dist/webview.js',
+    bundle: true,
+    platform: 'browser',
+    format: 'iife',
+    target: 'es2022',
+    sourcemap: true,
+  }),
 ]);

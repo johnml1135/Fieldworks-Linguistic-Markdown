@@ -1,0 +1,62 @@
+import type {
+  ActiveSpanInfo,
+  EditorCodeAction,
+  EditorDiagnostic,
+  EditorHover,
+  PickerRequest,
+  PickerResult,
+  TextChange,
+  WritingSystemOverride,
+} from '@fwmd/editor';
+
+export type LiveEditorCommand =
+  | 'toggleVernacular'
+  | 'toggleAnalysis'
+  | 'exitSpan'
+  | 'insertGloss';
+
+export interface CustomBlockRenderResult {
+  text?: string;
+  html?: string;
+}
+
+export type HostToWebview =
+  | {
+      type: 'init';
+      text: string;
+      editable: boolean;
+      writingSystems: Record<string, WritingSystemOverride>;
+      diagnostics: EditorDiagnostic[];
+      customBlockLanguages?: string[];
+    }
+  | { type: 'setText'; text: string; editable?: boolean }
+  | { type: 'setEditable'; editable: boolean }
+  | { type: 'setWritingSystems'; writingSystems: Record<string, WritingSystemOverride> }
+  | { type: 'setDiagnostics'; diagnostics: EditorDiagnostic[]; version?: number }
+  | { type: 'revealRange'; from: number; to: number }
+  | { type: 'command'; command: LiveEditorCommand }
+  | { type: 'hoverReply'; id: number; hover: EditorHover | null }
+  | { type: 'codeActionsReply'; id: number; actions: EditorCodeAction[] }
+  | { type: 'pickerReply'; id: number; result: PickerResult | null }
+  | { type: 'customBlockReply'; id: number; rendered: CustomBlockRenderResult | null }
+  | { type: 'setCustomBlockLanguages'; languages: string[] }
+  | { type: 'flushRequest'; id: number };
+
+export type WebviewToHost =
+  | { type: 'ready' }
+  | { type: 'change'; text: string; changes: TextChange[]; version: number }
+  | { type: 'activeWs'; info: ActiveSpanInfo | null }
+  | { type: 'hoverRequest'; id: number; offset: number }
+  | { type: 'codeActionsRequest'; id: number; from: number; to: number }
+  | { type: 'pickerRequest'; id: number; request: PickerRequest }
+  | {
+      type: 'customBlockRequest';
+      id: number;
+      language: string;
+      info: string;
+      body: string;
+      editable: boolean;
+    }
+  | { type: 'openAsText' }
+  | { type: 'error'; reason: string; message: string; line?: number }
+  | { type: 'flushDone'; id: number; text: string };

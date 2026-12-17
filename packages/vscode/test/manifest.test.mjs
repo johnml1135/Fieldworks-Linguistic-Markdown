@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import { pkgDir } from './_load.mjs';
 
-test('package.json declares Phase 1 extension metadata with zero extensionDependencies', () => {
+test('package.json declares Phase 1 and Phase 2 extension metadata with zero extensionDependencies', () => {
   const pkg = JSON.parse(readFileSync(resolve(pkgDir, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'fwmd');
   assert.equal(pkg.publisher, 'johnml1135');
   assert.equal(pkg.main, './dist/extension.cjs');
   assert.equal(pkg.extensionDependencies, undefined);
+  assert.equal(pkg.dependencies['@fwmd/editor'], '0.1.0');
+  assert.equal(pkg.dependencies['markdown-it-fwmd'], '0.2.0');
   assert.ok(pkg.activationEvents.includes('onLanguage:markdown'));
+  assert.ok(pkg.activationEvents.includes('onCustomEditor:fwmd.liveEditor'));
 
   assert.equal(pkg.contributes['markdown.markdownItPlugins'], true);
   assert.deepEqual(pkg.contributes['markdown.previewStyles'], ['./media/fwmd-preview.css']);
@@ -24,6 +27,38 @@ test('package.json declares Phase 1 extension metadata with zero extensionDepend
       path: './syntaxes/fwmd-injection.tmLanguage.json',
     },
   ]);
+
+  assert.deepEqual(pkg.contributes.customEditors, [
+    {
+      viewType: 'fwmd.liveEditor',
+      displayName: 'FieldWorks Markdown Editor',
+      priority: 'option',
+      selector: [{ filenamePattern: '*.fw.md' }, { filenamePattern: '*.md' }],
+    },
+  ]);
+
+  const commandIds = pkg.contributes.commands.map((c) => c.command);
+  assert.deepEqual(commandIds, [
+    'fwmd.openLive',
+    'fwmd.openText',
+    'fwmd.toggleVernacular',
+    'fwmd.toggleAnalysis',
+    'fwmd.exitSpan',
+    'fwmd.insertGloss',
+  ]);
+
+  assert.equal(pkg.contributes.configuration.properties['fwmd.fontSizeScales'].type, 'object');
+  assert.ok(Array.isArray(pkg.contributes.menus['editor/title']));
+  assert.ok(Array.isArray(pkg.contributes.menus.commandPalette));
+});
+
+test('dist/webview.js and dist/webview.css are built and non-empty', () => {
+  const jsPath = resolve(pkgDir, 'dist/webview.js');
+  const cssPath = resolve(pkgDir, 'dist/webview.css');
+  assert.equal(existsSync(jsPath), true);
+  assert.equal(existsSync(cssPath), true);
+  assert.ok(statSync(jsPath).size > 0);
+  assert.ok(statSync(cssPath).size > 0);
 });
 
 test('fwmd-injection.tmLanguage.json is valid JSON with expected injection structure', () => {
