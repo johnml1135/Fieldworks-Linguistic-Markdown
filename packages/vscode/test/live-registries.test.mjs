@@ -5,9 +5,13 @@ import { loadTs } from './_load.mjs';
 const {
   PickerRegistry,
   CustomBlockRegistry,
+  FlushEpochGuard,
+  shouldRequestLiveFlush,
+  getCustomTabUri,
   isDiagnosticRevealSelection,
   computeMinimalTextChange,
 } = loadTs('src/live-registries.ts');
+const { hasMatchingCodeBlockFence } = loadTs('src/webview/custom-block-match.ts');
 
 test('PickerRegistry register, resolve, dispose, and throwing provider isolation', async () => {
   const reg = new PickerRegistry();
@@ -145,4 +149,102 @@ test('computeMinimalTextChange handles identical strings, middle edits, and surr
   assert.ok(emojiEdit);
   const reconstructed = before.slice(0, emojiEdit.from) + emojiEdit.insert + before.slice(emojiEdit.to);
   assert.equal(reconstructed, after);
+});
+
+test('FlushEpochGuard drops stale flushDone replies after epoch bump', async () => {
+  const guard = new FlushEpochGuard();
+  let settled1;
+  const p1 = new Promise((resolve) => {
+    settled1 = resolve;
+  });
+  const req1 = guard.beginRequest(settled1);
+  assert.equal(req1.epoch, 0);
+
+  // Concurrent document change bumps epoch and resolves in-flight waiter with undefined
+  guard.bump();
+  assert.equal(guard.epoch, 1);
+  assert.equal(await p1, undefined);
+  assert.equal(guard.complete(req1.id, 'stale text'), false);
+
+  // Fresh request in new epoch succeeds
+  let settled2;
+  const p2 = new Promise((resolve) => {
+    settled2 = resolve;
+  });
+  const req2 = guard.beginRequest(settled2);
+  assert.equal(req2.epoch, 1);
+  assert.equal(guard.complete(req2.id, 'fresh text'), true);
+  assert.equal(await p2, 'fresh text');
+});
+
+test('shouldRequestLiveFlush only queries active sessions or sessions with pending local edits', () => {
+  assert.equal(
+    shouldRequestLiveFlush({
+      requestFromWebview: true,
+      ready: true,
+      disposed: false,
+      panelActive: false,
+      hasPendingLocal: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldRequestLiveFlush({
+      requestFromWebview: true,
+      ready: true,
+      disposed: false,
+      panelActive: true,
+      hasPendingLocal: false,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldRequestLiveFlush({
+      requestFromWebview: true,
+      ready: true,
+      disposed: false,
+      panelActive: false,
+      hasPendingLocal: true,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldRequestLiveFlush({
+      requestFromWebview: false,
+      ready: true,
+      disposed: false,
+      panelActive: true,
+      hasPendingLocal: true,
+    }),
+    false,
+  );
+});
+
+test('getCustomTabUri matches only the expected custom editor viewType', () => {
+  assert.equal(
+    getCustomTabUri(
+      { viewType: 'fwmd.liveEditor', uri: { toString: () => 'file:///a.fw.md' } },
+      'fwmd.liveEditor',
+    ),
+    'file:///a.fw.md',
+  );
+  assert.equal(
+    getCustomTabUri({ uri: { toString: () => 'file:///a.fw.md' } }, 'fwmd.liveEditor'),
+    undefined,
+  );
+  assert.equal(
+    getCustomTabUri(
+      { viewType: 'other.editor', uri: { toString: () => 'file:///a.fw.md' } },
+      'fwmd.liveEditor',
+    ),
+    undefined,
+  );
+});
+
+test('hasMatchingCodeBlockFence detects fenced blocks matching newly registered languages', () => {
+  const langs = new Set(['motif', 'chart']);
+  assert.equal(hasMatchingCodeBlockFence('# Title\n\n```Motif\nbody\n```', langs), true);
+  assert.equal(hasMatchingCodeBlockFence('~~~{.chart #c1}\ndata\n~~~', langs), true);
+  assert.equal(hasMatchingCodeBlockFence('```javascript\nconsole.log(1)\n```', langs), false);
+  assert.equal(hasMatchingCodeBlockFence('Inline `motif` code only', langs), false);
 });

@@ -6,9 +6,11 @@ import {
   type CustomBlockContext,
   type CustomBlockInstance,
   type EditorCodeAction,
+  type EditorDiagnostic,
   type EditorHover,
   type FwmdEditor,
   type PickerResult,
+  type WritingSystemOverride,
 } from '@fwmd/editor';
 import { parseFrontMatter } from 'markdown-it-fwmd/ws';
 import type {
@@ -16,6 +18,7 @@ import type {
   HostToWebview,
   WebviewToHost,
 } from '../webview-protocol.js';
+import { hasMatchingCodeBlockFence } from './custom-block-match.js';
 import { renderSanitizedHtml } from './sanitize.js';
 
 interface VsCodeWebviewApi {
@@ -39,6 +42,10 @@ let editor: FwmdEditor | null = null;
 let infoBannerDismissed = false;
 let hasActiveError = false;
 let customBlockLanguages = new Set<string>();
+let lastWritingSystems: Record<string, WritingSystemOverride> = {};
+let lastEditable = true;
+let lastDiagnostics: EditorDiagnostic[] = [];
+let localEditorVersion = 0;
 let nextRequestId = 1;
 
 interface PendingRequest {
@@ -215,8 +222,12 @@ function mountEditor(msg: Extract<HostToWebview, { type: 'init' }>): void {
   editor?.destroy();
   editor = null;
   hasActiveError = false;
+  localEditorVersion = 0;
+  lastWritingSystems = msg.writingSystems;
+  lastEditable = msg.editable;
+  lastDiagnostics = msg.diagnostics;
   customBlockLanguages = new Set(
-    (msg.customBlockLanguages ?? []).map((lang) => lang.trim().toLowerCase()),
+    (msg.customBlockLanguages ?? []).map((lang) => lang.trim().toLowerCase()).filter(Boolean),
   );
   updateNonFwmdNotice(msg.text);
 
@@ -225,6 +236,7 @@ function mountEditor(msg: Extract<HostToWebview, { type: 'init' }>): void {
     editable: msg.editable,
     onChange(event) {
       hasActiveError = false;
+      localEditorVersion = event.version;
       updateNonFwmdNotice(event.text);
       vscode.postMessage({
         type: 'change',
@@ -275,7 +287,7 @@ function mountEditor(msg: Extract<HostToWebview, { type: 'init' }>): void {
   });
 
   if (msg.diagnostics.length > 0) {
-    editor.setDiagnostics(msg.diagnostics);
+    editor.setDiagnostics(msg.diagnostics, msg.diagnosticsVersion);
   }
   vscode.postMessage({ type: 'activeWs', info: editor.getActiveWritingSystem() });
 }
@@ -288,25 +300,40 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
     case 'init':
       mountEditor(msg);
       break;
-    case 'setText':
+    case 'setText': {
+      const prevText = editor?.getText();
       hasActiveError = false;
       clearBanners();
       if (msg.editable !== undefined) {
+        lastEditable = msg.editable;
         editor?.setEditable(msg.editable);
       }
+      if (msg.text !== prevText) {
+        lastDiagnostics = [];
+      }
       editor?.setText(msg.text);
+      if (editor && msg.text !== prevText && !hasActiveError) {
+        localEditorVersion++;
+      }
       updateNonFwmdNotice(msg.text);
+      vscode.postMessage({ type: 'versionSync', version: localEditorVersion });
       break;
+    }
     case 'setEditable':
+      lastEditable = msg.editable;
       editor?.setEditable(msg.editable);
       break;
     case 'setWritingSystems':
+      lastWritingSystems = msg.writingSystems;
       editor?.setWritingSystems(msg.writingSystems);
       if (editor) {
         vscode.postMessage({ type: 'activeWs', info: editor.getActiveWritingSystem() });
       }
       break;
     case 'setDiagnostics':
+      if (msg.version >= localEditorVersion) {
+        lastDiagnostics = msg.diagnostics;
+      }
       editor?.setDiagnostics(msg.diagnostics, msg.version);
       break;
     case 'revealRange':
@@ -324,11 +351,37 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
         editor.insertGlossExample();
       }
       break;
-    case 'setCustomBlockLanguages':
-      customBlockLanguages = new Set(
-        msg.languages.map((lang) => lang.trim().toLowerCase()),
+    case 'setCustomBlockLanguages': {
+      const nextLanguages = new Set(
+        msg.languages.map((lang) => lang.trim().toLowerCase()).filter(Boolean),
       );
+      const changed = new Set<string>();
+      for (const lang of nextLanguages) {
+        if (!customBlockLanguages.has(lang)) changed.add(lang);
+      }
+      for (const lang of customBlockLanguages) {
+        if (!nextLanguages.has(lang)) changed.add(lang);
+      }
+      customBlockLanguages = nextLanguages;
+      if (
+        changed.size > 0 &&
+        editor &&
+        !hasActiveError &&
+        hasMatchingCodeBlockFence(editor.getText(), changed)
+      ) {
+        mountEditor({
+          type: 'init',
+          text: editor.getText(),
+          editable: lastEditable,
+          writingSystems: lastWritingSystems,
+          diagnostics: lastDiagnostics,
+          diagnosticsVersion: 0,
+          customBlockLanguages: [...customBlockLanguages],
+        });
+        vscode.postMessage({ type: 'versionSync', version: 0 });
+      }
       break;
+    }
     case 'hoverReply':
       settleRequest(msg.id, msg.hover);
       break;

@@ -27,12 +27,13 @@ export type HostToWebview =
       editable: boolean;
       writingSystems: Record<string, WritingSystemOverride>;
       diagnostics: EditorDiagnostic[];
+      diagnosticsVersion: number;
       customBlockLanguages?: string[];
     }
   | { type: 'setText'; text: string; editable?: boolean }
   | { type: 'setEditable'; editable: boolean }
   | { type: 'setWritingSystems'; writingSystems: Record<string, WritingSystemOverride> }
-  | { type: 'setDiagnostics'; diagnostics: EditorDiagnostic[]; version?: number }
+  | { type: 'setDiagnostics'; diagnostics: EditorDiagnostic[]; version: number }
   | { type: 'revealRange'; from: number; to: number }
   | { type: 'command'; command: LiveEditorCommand }
   | { type: 'hoverReply'; id: number; hover: EditorHover | null }
@@ -59,4 +60,5 @@ export type WebviewToHost =
     }
   | { type: 'openAsText' }
   | { type: 'error'; reason: string; message: string; line?: number }
-  | { type: 'flushDone'; id: number; text: string };
+  | { type: 'flushDone'; id: number; text: string }
+  | { type: 'versionSync'; version: number };

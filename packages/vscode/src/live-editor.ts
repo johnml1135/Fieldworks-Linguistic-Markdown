@@ -10,9 +10,12 @@ import type {
 import * as vscode from 'vscode';
 import {
   type CustomBlockRegistry,
+  FlushEpochGuard,
   type PickerRegistry,
   computeMinimalTextChange,
+  getCustomTabUri,
   isDiagnosticRevealSelection,
+  shouldRequestLiveFlush,
 } from './live-registries.js';
 import { buildWebviewHtml } from './webview-html.js';
 import type { HostToWebview, LiveEditorCommand, WebviewToHost } from './webview-protocol.js';
@@ -153,14 +156,14 @@ class LiveSession {
   #lastAppliedText: string;
   #latestWebviewText: string;
   #queuedSteps: QueuedStep[] = [];
-  #latestWebviewVersion: number | undefined;
-  #appliedWebviewVersion: number | undefined;
+  #editorVersion = 0;
+  #latestWebviewVersion = 0;
+  #appliedWebviewVersion = 0;
   #debounceTimer: ReturnType<typeof setTimeout> | undefined;
   #applyingEdit = false;
   #inFlightTargetText: string | undefined;
   #inFlightApply: Promise<void> | null = null;
-  #nextFlushId = 1;
-  #flushWaiters = new Map<number, (text: string) => void>();
+  readonly #flushGuard = new FlushEpochGuard();
 
   constructor(
     readonly document: vscode.TextDocument,
@@ -191,18 +194,21 @@ class LiveSession {
     switch (msg.type) {
       case 'ready': {
         this.ready = true;
+        this.#flushGuard.bump();
         const text = this.document.getText();
         this.#lastAppliedText = text;
         this.#latestWebviewText = text;
         this.#queuedSteps.length = 0;
-        this.#latestWebviewVersion = undefined;
-        this.#appliedWebviewVersion = undefined;
+        this.#editorVersion = 0;
+        this.#latestWebviewVersion = 0;
+        this.#appliedWebviewVersion = 0;
         this.post({
           type: 'init',
           text,
           editable: isDocumentWritable(this.document),
           writingSystems: this.deps.getWritingSystems(this.uriKey),
           diagnostics: mapDiagnostics(this.document),
+          diagnosticsVersion: 0,
           customBlockLanguages: this.deps.customBlockRegistry.languages(),
         });
         this.deps.onVisibilityUpdate();
@@ -213,6 +219,7 @@ class LiveSession {
         const prevText = this.#queuedSteps.at(-1)?.nextText ?? this.#lastAppliedText;
         this.#latestWebviewText = msg.text;
         this.#latestWebviewVersion = msg.version;
+        this.#editorVersion = Math.max(this.#editorVersion, msg.version);
         this.#queuedSteps.push({
           prevText,
           changes: msg.changes,
@@ -299,11 +306,17 @@ class LiveSession {
       }
 
       case 'flushDone': {
-        const waiter = this.#flushWaiters.get(msg.id);
-        if (waiter) {
-          this.#flushWaiters.delete(msg.id);
-          waiter(msg.text);
+        this.#flushGuard.complete(msg.id, msg.text);
+        break;
+      }
+
+      case 'versionSync': {
+        this.#editorVersion = msg.version;
+        if (this.#queuedSteps.length === 0 && this.#latestWebviewText === this.#lastAppliedText) {
+          this.#latestWebviewVersion = msg.version;
+          this.#appliedWebviewVersion = msg.version;
         }
+        this.sendDiagnostics();
         break;
       }
     }
@@ -311,6 +324,7 @@ class LiveSession {
 
   onDidChangeDocument(e: vscode.TextDocumentChangeEvent): void {
     if (e.document !== this.document || e.contentChanges.length === 0) return;
+    this.#flushGuard.bump();
     const nextText = this.document.getText();
     if (this.#applyingEdit && nextText === this.#inFlightTargetText) {
       this.#lastAppliedText = nextText;
@@ -323,8 +337,9 @@ class LiveSession {
     this.#queuedSteps.length = 0;
     this.#lastAppliedText = nextText;
     this.#latestWebviewText = nextText;
-    this.#latestWebviewVersion = undefined;
-    this.#appliedWebviewVersion = undefined;
+    this.#editorVersion++;
+    this.#latestWebviewVersion = this.#editorVersion;
+    this.#appliedWebviewVersion = this.#editorVersion;
 
     if (this.ready && !this.disposed) {
       this.post({
@@ -353,12 +368,8 @@ class LiveSession {
 
   sendDiagnostics(): void {
     if (!this.ready || this.disposed) return;
-    const hasPendingLocal =
-      this.#latestWebviewVersion !== undefined &&
-      this.#latestWebviewVersion !== this.#appliedWebviewVersion;
-    const version = hasPendingLocal
-      ? (this.#appliedWebviewVersion ?? 0)
-      : this.#appliedWebviewVersion;
+    const hasPendingLocal = this.#latestWebviewVersion > this.#appliedWebviewVersion;
+    const version = hasPendingLocal ? this.#appliedWebviewVersion : this.#editorVersion;
     this.post({
       type: 'setDiagnostics',
       diagnostics: mapDiagnostics(this.document),
@@ -382,9 +393,24 @@ class LiveSession {
     this.#debounceTimer = undefined;
 
     const work = async () => {
-      if (requestFromWebview && this.ready && !this.disposed) {
+      const hasPendingLocal =
+        this.#queuedSteps.length > 0 || this.#latestWebviewText !== this.#lastAppliedText;
+      if (
+        shouldRequestLiveFlush({
+          requestFromWebview,
+          ready: this.ready,
+          disposed: this.disposed,
+          panelActive: this.panel.active,
+          hasPendingLocal,
+        })
+      ) {
+        const startEpoch = this.#flushGuard.epoch;
         const latest = await this.#requestWebviewText(Math.min(400, timeoutMs));
-        if (latest !== undefined && latest !== this.#latestWebviewText) {
+        if (
+          latest !== undefined &&
+          this.#flushGuard.epoch === startEpoch &&
+          latest !== this.#latestWebviewText
+        ) {
           this.#latestWebviewText = latest;
         }
       }
@@ -404,10 +430,7 @@ class LiveSession {
     if (this.disposed) return;
     clearTimeout(this.#debounceTimer);
     this.#debounceTimer = undefined;
-    for (const waiter of this.#flushWaiters.values()) {
-      waiter(this.#latestWebviewText);
-    }
-    this.#flushWaiters.clear();
+    this.#flushGuard.clear();
     if (this.#queuedSteps.length > 0 || this.#latestWebviewText !== this.#lastAppliedText) {
       void this.#applyPendingEdits();
     }
@@ -424,16 +447,17 @@ class LiveSession {
 
   #requestWebviewText(timeoutMs: number): Promise<string | undefined> {
     if (!this.ready || this.disposed) return Promise.resolve(undefined);
-    const id = this.#nextFlushId++;
     return new Promise((resolve) => {
+      let id = 0;
       const timer = setTimeout(() => {
-        this.#flushWaiters.delete(id);
+        this.#flushGuard.cancel(id);
         resolve(undefined);
       }, timeoutMs);
-      this.#flushWaiters.set(id, (text) => {
+      const started = this.#flushGuard.beginRequest((text) => {
         clearTimeout(timer);
         resolve(text);
       });
+      id = started.id;
       this.post({ type: 'flushRequest', id });
     });
   }
@@ -720,9 +744,12 @@ export class FwmdCustomEditorProvider
       }
     }
     const activeInput = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
-    const uri = (activeInput as { uri?: vscode.Uri } | undefined)?.uri;
-    if (uri) {
-      return this.#sessions.get(uri.toString())?.at(-1);
+    const uriKey =
+      activeInput instanceof vscode.TabInputCustom
+        ? getCustomTabUri(activeInput, FWMD_LIVE_VIEW_TYPE)
+        : undefined;
+    if (uriKey) {
+      return this.#sessions.get(uriKey)?.at(-1);
     }
     return undefined;
   }

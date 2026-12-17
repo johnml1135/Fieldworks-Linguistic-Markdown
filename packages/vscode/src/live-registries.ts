@@ -206,3 +206,82 @@ export function computeMinimalTextChange(prevText: string, nextText: string): Te
     insert: nextText.slice(start, nextEnd),
   };
 }
+
+/**
+ * Epoch-guards webview `flushRequest`/`flushDone` round-trips against concurrent
+ * `onDidChangeTextDocument` updates from other sessions or external editors.
+ */
+export class FlushEpochGuard {
+  #epoch = 0;
+  #nextId = 1;
+  readonly #waiters = new Map<
+    number,
+    { epoch: number; resolve: (text: string | undefined) => void }
+  >();
+
+  get epoch(): number {
+    return this.#epoch;
+  }
+
+  bump(): void {
+    this.#epoch++;
+    for (const waiter of this.#waiters.values()) {
+      waiter.resolve(undefined);
+    }
+    this.#waiters.clear();
+  }
+
+  beginRequest(resolve: (text: string | undefined) => void): { id: number; epoch: number } {
+    const id = this.#nextId++;
+    const epoch = this.#epoch;
+    this.#waiters.set(id, { epoch, resolve });
+    return { id, epoch };
+  }
+
+  complete(id: number, text: string): boolean {
+    const waiter = this.#waiters.get(id);
+    if (!waiter) return false;
+    this.#waiters.delete(id);
+    if (waiter.epoch !== this.#epoch) {
+      waiter.resolve(undefined);
+      return false;
+    }
+    waiter.resolve(text);
+    return true;
+  }
+
+  cancel(id: number): void {
+    this.#waiters.delete(id);
+  }
+
+  clear(): void {
+    for (const waiter of this.#waiters.values()) {
+      waiter.resolve(undefined);
+    }
+    this.#waiters.clear();
+  }
+}
+
+export function shouldRequestLiveFlush(opts: {
+  requestFromWebview: boolean;
+  ready: boolean;
+  disposed: boolean;
+  panelActive: boolean;
+  hasPendingLocal: boolean;
+}): boolean {
+  return (
+    opts.requestFromWebview &&
+    opts.ready &&
+    !opts.disposed &&
+    (opts.panelActive || opts.hasPendingLocal)
+  );
+}
+
+export function getCustomTabUri(input: unknown, expectedViewType: string): string | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const candidate = input as { viewType?: unknown; uri?: { toString(): string } };
+  if (candidate.viewType === expectedViewType && candidate.uri) {
+    return candidate.uri.toString();
+  }
+  return undefined;
+}
