@@ -1,0 +1,376 @@
+import { type Meta, parseFrontMatter } from 'markdown-it-fwmd/ws';
+import type { Mark, Node as PmNode } from 'prosemirror-model';
+import { type EditorState, Plugin, PluginKey, type Transaction } from 'prosemirror-state';
+import { Decoration, DecorationSet } from 'prosemirror-view';
+import type { ActiveSpanInfo, WritingSystemOverride } from '../host.js';
+import { createWsResolver, type WsResolver } from '../ws-resolve.js';
+
+export interface WsDecorationsState {
+  meta: Meta | null;
+  hostWs: Record<string, WritingSystemOverride>;
+  resolver: WsResolver;
+  baseDecorations: DecorationSet;
+  activeDecorations: Decoration[];
+  decorations: DecorationSet;
+  activeInfo: ActiveSpanInfo | null;
+}
+
+export const wsDecorationsPluginKey = new PluginKey<WsDecorationsState>('fwmd-ws-decorations');
+export const setWritingSystemsMeta = 'fwmd-set-writing-systems';
+
+function readMetaFromDoc(doc: PmNode): Meta | null {
+  if (doc.childCount > 0 && doc.child(0).type.name === 'front_matter') {
+    const raw = String(doc.child(0).attrs.raw || '');
+    return parseFrontMatter(raw).frontMatter;
+  }
+  return null;
+}
+
+function buildStyleAttr(font?: string, fontSizeScale?: number): string {
+  const parts: string[] = ['unicode-bidi: isolate'];
+  if (font) {
+    parts.push(`font-family: '${font.replace(/'/g, "\\'")}'`);
+  }
+  if (fontSizeScale !== undefined && fontSizeScale !== 1) {
+    parts.push(`font-size: ${fontSizeScale}em`);
+  }
+  return parts.join('; ');
+}
+
+function buildWsAttrs(
+  attrs: { lang?: string | null; via?: 'v' | 'a' | null; dir?: string | null },
+  resolver: WsResolver,
+  baseClass: string,
+): Record<string, string> | null {
+  const { resolved, active, effectiveDir } = resolver.resolveElement(attrs);
+  if (!active && !resolved && !effectiveDir) return null;
+
+  const domAttrs: Record<string, string> = { class: baseClass };
+  if (active?.lang) domAttrs.lang = active.lang;
+  if (effectiveDir) domAttrs.dir = effectiveDir;
+  domAttrs.style = buildStyleAttr(resolved?.font, resolved?.fontSizeScale);
+  return domAttrs;
+}
+
+function collectWsDecorations(
+  doc: PmNode,
+  from: number,
+  to: number,
+  resolver: WsResolver,
+): Decoration[] {
+  const decos: Decoration[] = [];
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (node.type.name === 'front_matter' || node.type.name === 'gloss_block') {
+      return false;
+    }
+    if (node.type.name === 'fenced_div') {
+      if (node.attrs.lang || node.attrs.via || node.attrs.dir) {
+        const attrs = buildWsAttrs(
+          {
+            lang: node.attrs.lang as string | null,
+            via: node.attrs.via as 'v' | 'a' | null,
+            dir: node.attrs.dir as string | null,
+          },
+          resolver,
+          'fwmd-ws-div',
+        );
+        if (attrs) {
+          decos.push(Decoration.node(pos, pos + node.nodeSize, attrs));
+        }
+      }
+      return true;
+    }
+    if (node.isInline) {
+      const wsMark = node.marks.find((m) => m.type.name === 'ws');
+      if (wsMark) {
+        const attrs = buildWsAttrs(
+          {
+            lang: wsMark.attrs.lang as string | null,
+            via: wsMark.attrs.via as 'v' | 'a' | null,
+            dir: wsMark.attrs.dir as string | null,
+          },
+          resolver,
+          'fwmd-ws-span',
+        );
+        if (attrs) {
+          decos.push(Decoration.inline(pos, pos + node.nodeSize, attrs));
+        }
+      }
+      return false;
+    }
+    return true;
+  });
+  return decos;
+}
+
+function getChangedTopLevelRanges(tr: Transaction, newDoc: PmNode): [number, number][] {
+  const ranges: [number, number][] = [];
+  const docSize = newDoc.content.size;
+  for (let i = 0; i < tr.mapping.maps.length; i++) {
+    const map = tr.mapping.maps[i];
+    const slice = tr.mapping.slice(i + 1);
+    map.forEach((_oldFrom, _oldTo, newFrom, newTo) => {
+      const mFrom = Math.max(0, Math.min(docSize, slice.map(newFrom, -1)));
+      const mTo = Math.max(0, Math.min(docSize, slice.map(newTo, 1)));
+      const $from = newDoc.resolve(mFrom);
+      const $to = newDoc.resolve(mTo);
+      const bFrom = $from.depth >= 1 ? $from.before(1) : 0;
+      const bTo = $to.depth >= 1 ? $to.after(1) : docSize;
+      ranges.push([bFrom, bTo]);
+    });
+  }
+  if (ranges.length <= 1) return ranges;
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged: [number, number][] = [ranges[0]];
+  for (let i = 1; i < ranges.length; i++) {
+    const prev = merged[merged.length - 1];
+    if (ranges[i][0] <= prev[1]) {
+      prev[1] = Math.max(prev[1], ranges[i][1]);
+    } else {
+      merged.push(ranges[i]);
+    }
+  }
+  return merged;
+}
+
+function findContiguousMarkSpan(
+  doc: PmNode,
+  pos: number,
+  wsMark: Mark,
+): { from: number; to: number } | null {
+  const $pos = doc.resolve(pos);
+  const parent = $pos.parent;
+  if (!parent.isTextblock) return null;
+  const parentStart = $pos.start();
+  const targetOffset = $pos.parentOffset;
+
+  let curOffset = 0;
+  let runStart = -1;
+  let runEnd = -1;
+  let found = false;
+
+  for (let i = 0; i < parent.childCount; i++) {
+    const child = parent.child(i);
+    const nextOffset = curOffset + child.nodeSize;
+    const hasMark = wsMark.isInSet(child.marks) !== undefined;
+    if (hasMark) {
+      if (runStart < 0) runStart = curOffset;
+      runEnd = nextOffset;
+      if (targetOffset >= curOffset && targetOffset <= nextOffset) {
+        found = true;
+      }
+    } else {
+      if (found) break;
+      runStart = -1;
+      runEnd = -1;
+    }
+    curOffset = nextOffset;
+  }
+
+  if (!found || runStart < 0 || runEnd <= runStart) return null;
+  return { from: parentStart + runStart, to: parentStart + runEnd };
+}
+
+function computeActiveWs(
+  doc: PmNode,
+  selection: EditorState['selection'],
+  storedMarks: readonly Mark[] | null,
+  resolver: WsResolver,
+): { activeInfo: ActiveSpanInfo | null; activeDecorations: Decoration[] } {
+  const $from = selection.$from;
+  const marks = storedMarks ?? $from.marks();
+  const wsMark = marks.find((m) => m.type.name === 'ws');
+
+  if (wsMark) {
+    const { active } = resolver.resolveElement({
+      lang: wsMark.attrs.lang as string | null,
+      via: wsMark.attrs.via as 'v' | 'a' | null,
+      dir: wsMark.attrs.dir as string | null,
+    });
+    const activeDecorations: Decoration[] = [];
+    if (selection.empty) {
+      const span = findContiguousMarkSpan(doc, selection.from, wsMark);
+      if (span && span.from < span.to) {
+        activeDecorations.push(
+          Decoration.inline(span.from, span.to, { class: 'fwmd-ws-active' }),
+        );
+      }
+    }
+    return { activeInfo: active, activeDecorations };
+  }
+
+  for (let d = $from.depth; d >= 1; d--) {
+    const node = $from.node(d);
+    if (
+      node.type.name === 'fenced_div' &&
+      (node.attrs.lang || node.attrs.via || node.attrs.dir)
+    ) {
+      const { active } = resolver.resolveElement({
+        lang: node.attrs.lang as string | null,
+        via: node.attrs.via as 'v' | 'a' | null,
+        dir: node.attrs.dir as string | null,
+      });
+      return { activeInfo: active, activeDecorations: [] };
+    }
+  }
+
+  return { activeInfo: null, activeDecorations: [] };
+}
+
+export function activeSpanInfoEquals(
+  a: ActiveSpanInfo | null,
+  b: ActiveSpanInfo | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.lang === b.lang &&
+    a.via === b.via &&
+    a.dir === b.dir &&
+    a.name === b.name &&
+    a.font === b.font &&
+    a.keyboard === b.keyboard
+  );
+}
+
+export function getWsResolverFromState(state: EditorState): WsResolver {
+  return (
+    wsDecorationsPluginKey.getState(state)?.resolver ??
+    createWsResolver(readMetaFromDoc(state.doc))
+  );
+}
+
+export function getActiveWritingSystemFromState(state: EditorState): ActiveSpanInfo | null {
+  return wsDecorationsPluginKey.getState(state)?.activeInfo ?? null;
+}
+
+export function wsDecorationsPlugin(options: {
+  initialHostWs?: Record<string, WritingSystemOverride>;
+  onActiveWritingSystemChange?: (info: ActiveSpanInfo | null) => void;
+} = {}): Plugin<WsDecorationsState> {
+  return new Plugin<WsDecorationsState>({
+    key: wsDecorationsPluginKey,
+    state: {
+      init(_config, instance) {
+        const meta = readMetaFromDoc(instance.doc);
+        const hostWs = { ...(options.initialHostWs || {}) };
+        const resolver = createWsResolver(meta, hostWs);
+        const decos = collectWsDecorations(instance.doc, 0, instance.doc.content.size, resolver);
+        const baseDecorations = DecorationSet.create(instance.doc, decos);
+        const { activeInfo, activeDecorations } = computeActiveWs(
+          instance.doc,
+          instance.selection,
+          instance.storedMarks,
+          resolver,
+        );
+        const decorations =
+          activeDecorations.length > 0
+            ? baseDecorations.add(instance.doc, activeDecorations)
+            : baseDecorations;
+        return {
+          meta,
+          hostWs,
+          resolver,
+          baseDecorations,
+          activeDecorations,
+          decorations,
+          activeInfo,
+        };
+      },
+      apply(tr, prev, _oldState, newState) {
+        const nextHostWs = tr.getMeta(setWritingSystemsMeta) as
+          | Record<string, WritingSystemOverride>
+          | undefined;
+        const hostWsChanged = nextHostWs !== undefined;
+        const hostWs = hostWsChanged ? { ...nextHostWs } : prev.hostWs;
+
+        let meta = prev.meta;
+        let metaChanged = false;
+        if (tr.docChanged) {
+          const newMeta = readMetaFromDoc(tr.doc);
+          const oldFm = prev.baseDecorations;
+          void oldFm;
+          const prevFmRaw =
+            _oldState.doc.childCount > 0 && _oldState.doc.child(0).type.name === 'front_matter'
+              ? _oldState.doc.child(0).attrs.raw
+              : null;
+          const nextFmRaw =
+            tr.doc.childCount > 0 && tr.doc.child(0).type.name === 'front_matter'
+              ? tr.doc.child(0).attrs.raw
+              : null;
+          if (prevFmRaw !== nextFmRaw) {
+            meta = newMeta;
+            metaChanged = true;
+          }
+        }
+
+        const resolver =
+          hostWsChanged || metaChanged ? createWsResolver(meta, hostWs) : prev.resolver;
+
+        let baseDecorations = prev.baseDecorations;
+        if (hostWsChanged || metaChanged) {
+          baseDecorations = DecorationSet.create(
+            tr.doc,
+            collectWsDecorations(tr.doc, 0, tr.doc.content.size, resolver),
+          );
+        } else if (tr.docChanged) {
+          baseDecorations = baseDecorations.map(tr.mapping, tr.doc);
+          const ranges = getChangedTopLevelRanges(tr, tr.doc);
+          for (const [bFrom, bTo] of ranges) {
+            const existing = baseDecorations.find(bFrom, bTo);
+            if (existing.length > 0) {
+              baseDecorations = baseDecorations.remove(existing);
+            }
+            const added = collectWsDecorations(tr.doc, bFrom, bTo, resolver);
+            if (added.length > 0) {
+              baseDecorations = baseDecorations.add(tr.doc, added);
+            }
+          }
+        }
+
+        const needActiveRecompute =
+          hostWsChanged ||
+          metaChanged ||
+          tr.docChanged ||
+          tr.selectionSet ||
+          tr.storedMarksSet;
+
+        const { activeInfo, activeDecorations } = needActiveRecompute
+          ? computeActiveWs(tr.doc, newState.selection, newState.storedMarks, resolver)
+          : { activeInfo: prev.activeInfo, activeDecorations: prev.activeDecorations };
+
+        const decorations =
+          activeDecorations.length > 0
+            ? baseDecorations.add(tr.doc, activeDecorations)
+            : baseDecorations;
+
+        return {
+          meta,
+          hostWs,
+          resolver,
+          baseDecorations,
+          activeDecorations,
+          decorations,
+          activeInfo,
+        };
+      },
+    },
+    props: {
+      decorations(state) {
+        return wsDecorationsPluginKey.getState(state)?.decorations ?? null;
+      },
+    },
+    view() {
+      return {
+        update(view, prevState) {
+          if (!options.onActiveWritingSystemChange) return;
+          const prevInfo = wsDecorationsPluginKey.getState(prevState)?.activeInfo ?? null;
+          const nextInfo = wsDecorationsPluginKey.getState(view.state)?.activeInfo ?? null;
+          if (!activeSpanInfoEquals(prevInfo, nextInfo)) {
+            options.onActiveWritingSystemChange(nextInfo);
+          }
+        },
+      };
+    },
+  });
+}

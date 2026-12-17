@@ -1,0 +1,121 @@
+import type { TextChange } from './serialize.js';
+
+export interface WritingSystemOverride {
+  name?: string;
+  font?: string;
+  direction?: 'ltr' | 'rtl';
+  fontSizeScale?: number;
+  keyboard?: string;
+}
+
+export interface EditorDiagnostic {
+  id?: string;
+  code?: string;
+  severity: 'error' | 'warning' | 'info';
+  message: string;
+  /** UTF-16 offset in the current Markdown document. */
+  from: number;
+  /** UTF-16 offset in the current Markdown document. */
+  to: number;
+  source?: string;
+}
+
+export interface EditorHover {
+  contents: string;
+  range?: { from: number; to: number };
+}
+
+export interface EditorCodeAction {
+  title: string;
+  kind?: string;
+  edits: TextChange[];
+}
+
+export type PickerKind = 'link' | 'morpheme' | 'gloss' | 'picture';
+
+export interface PickerRequest {
+  kind: PickerKind;
+  lang?: string;
+  word?: string;
+  morpheme?: string;
+  query?: string;
+  currentHref?: string;
+  currentGuid?: string;
+}
+
+export interface PickerResult {
+  text?: string;
+  gloss?: string;
+  pos?: string;
+  href?: string;
+  guid?: string;
+  alt?: string;
+  title?: string;
+}
+
+export interface CustomBlockContext {
+  info: string;
+  language: string;
+  body: string;
+  editable: boolean;
+  updateBody(next: string): void;
+}
+
+export interface CustomBlockInstance {
+  dom: HTMLElement;
+  update?(body: string, editable?: boolean): void;
+  destroy?(): void;
+}
+
+export type CustomBlockRenderer = (ctx: CustomBlockContext) => CustomBlockInstance | null;
+
+export interface ActiveSpanInfo {
+  lang: string | null;
+  via: 'v' | 'a' | null;
+  dir: 'ltr' | 'rtl' | null;
+  name?: string;
+  font?: string;
+  keyboard?: string;
+}
+
+export interface EditorChangeEvent {
+  text: string;
+  changes: TextChange[];
+  version: number;
+}
+
+export interface ToggleWritingSystemOptions {
+  lang?: string;
+  via?: 'v' | 'a';
+  dir?: 'ltr' | 'rtl';
+}
+
+export interface FwmdEditorHost {
+  writingSystems?: Record<string, WritingSystemOverride>;
+  editable?: boolean;
+  spellcheck?: boolean;
+  onChange?(event: EditorChangeEvent): void;
+  onActiveWritingSystemChange?(info: ActiveSpanInfo | null): void;
+  getHover?(mdOffset: number): Promise<EditorHover | null> | EditorHover | null;
+  getCodeActions?(mdFrom: number, mdTo: number): Promise<EditorCodeAction[]> | EditorCodeAction[];
+  openPicker?(req: PickerRequest): Promise<PickerResult | null>;
+  renderCustomBlock?: CustomBlockRenderer;
+  onError?(error: { reason: string; message: string; line?: number }): void;
+  onReady?(editor: FwmdEditor): void;
+}
+
+export interface FwmdEditor {
+  getText(): string;
+  setText(text: string): void;
+  setEditable(editable: boolean): void;
+  setWritingSystems(ws: Record<string, WritingSystemOverride>): void;
+  setDiagnostics(diagnostics: EditorDiagnostic[], version?: number): void;
+  revealRange(mdFrom: number, mdTo?: number): void;
+  applyEdits(edits: TextChange[]): void;
+  getActiveWritingSystem(): ActiveSpanInfo | null;
+  toggleWritingSystem(opts: ToggleWritingSystemOptions): boolean;
+  exitWritingSystem(): boolean;
+  insertGlossExample(): boolean;
+  focus(): void;
+  destroy(): void;
+}

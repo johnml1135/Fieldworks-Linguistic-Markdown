@@ -1,0 +1,672 @@
+import type { Node as PmNode } from 'prosemirror-model';
+import type { Decoration, EditorView, NodeView } from 'prosemirror-view';
+import {
+  type FreeTier,
+  type GlossModel,
+  parseGlossTiers,
+  serializeGlossTiers,
+} from '../gloss-model.js';
+import type { FwmdEditorHost } from '../host.js';
+import { getExampleNumber } from '../plugins/example-numbers.js';
+import { getWsResolverFromState } from '../plugins/ws-decorations.js';
+import type { WsResolver } from '../ws-resolve.js';
+
+interface CellEntry {
+  el: HTMLElement;
+  kind: 'tx' | 'mb' | 'ge' | 'ps' | 'free';
+  wordIdx: number;
+  morphIdx: number;
+  freeIdx: number;
+  container: HTMLElement;
+  wordEl: HTMLElement | null;
+}
+
+const FREE_LABELS: Record<FreeTier['marker'], string> = {
+  ft: 'Free',
+  lt: 'Lit',
+  nt: 'Note',
+};
+
+function formatTierTag(marker: string, tag: string | null): string {
+  return tag !== null ? `\\${marker}-${tag}` : `\\${marker}`;
+}
+
+export class GlossNodeView implements NodeView {
+  readonly dom: HTMLElement;
+  private readonly numEl: HTMLSpanElement;
+  private readonly rawToggleBtn: HTMLButtonElement;
+  private readonly bodyEl: HTMLDivElement;
+
+  private node: PmNode;
+  private rawMode = false;
+  private lastCommittedRaw: string;
+  private lastEditable: boolean;
+  private lastResolver: WsResolver;
+  private model: GlossModel | null = null;
+  private rawTextarea: HTMLTextAreaElement | null = null;
+  private cells: CellEntry[] = [];
+
+  constructor(
+    node: PmNode,
+    private readonly view: EditorView,
+    private readonly getPos: () => number | undefined,
+    private readonly host: FwmdEditorHost,
+    private readonly isEditable: () => boolean,
+    decorations: readonly Decoration[],
+  ) {
+    this.node = node;
+    this.lastCommittedRaw = String(node.attrs.raw || '');
+    this.lastEditable = isEditable();
+    this.lastResolver = getWsResolverFromState(view.state);
+
+    const doc = view.dom.ownerDocument;
+    this.dom = doc.createElement('div');
+    this.dom.className = 'fwmd-gloss';
+    this.dom.setAttribute('data-fwmd-gloss', 'true');
+
+    this.numEl = doc.createElement('span');
+    this.numEl.className = 'fwmd-gloss-num';
+    this.numEl.contentEditable = 'false';
+
+    this.rawToggleBtn = doc.createElement('button');
+    this.rawToggleBtn.type = 'button';
+    this.rawToggleBtn.className = 'fwmd-gloss-raw-toggle';
+    this.rawToggleBtn.contentEditable = 'false';
+    this.rawToggleBtn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+    });
+    this.rawToggleBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.rawMode = !this.rawMode;
+      this.renderBody();
+    });
+
+    this.bodyEl = doc.createElement('div');
+    this.bodyEl.className = 'fwmd-gloss-body';
+
+    this.dom.appendChild(this.numEl);
+    this.dom.appendChild(this.rawToggleBtn);
+    this.dom.appendChild(this.bodyEl);
+
+    this.updateNumber(decorations);
+    this.renderBody();
+  }
+
+  private updateNumber(decorations: readonly Decoration[]): void {
+    let label: string | null = null;
+    for (const d of decorations) {
+      const attrs = (d as unknown as { type?: { attrs?: Record<string, string> } }).type?.attrs;
+      if (attrs && attrs['data-example-number']) {
+        label = attrs['data-example-number'];
+        break;
+      }
+    }
+    if (label === null) {
+      const pos = this.getPos();
+      if (pos !== undefined) {
+        label = getExampleNumber(this.view.state, pos);
+      }
+    }
+    this.numEl.textContent = label ?? '';
+    this.numEl.hidden = !label;
+  }
+
+  private applyTierStyle(
+    el: HTMLElement,
+    kind: 'vernacular' | 'analysis',
+    explicitTag: string | null,
+    invalidTag?: boolean,
+  ): string | undefined {
+    const resolver = this.lastResolver;
+    const tag = invalidTag
+      ? null
+      : explicitTag || (kind === 'vernacular' ? resolver.defaults.vernacular : resolver.defaults.analysis) || null;
+    if (!tag) return undefined;
+    const ws = resolver.resolve(tag);
+    el.setAttribute('lang', tag);
+    if (ws.direction) el.setAttribute('dir', ws.direction);
+    if (ws.font) el.style.fontFamily = `'${ws.font}'`;
+    if (ws.fontSizeScale !== undefined && ws.fontSizeScale !== 1) {
+      el.style.fontSize = `${ws.fontSizeScale}em`;
+    }
+    return tag;
+  }
+
+  private commitRaw(newRaw: string): void {
+    const pos = this.getPos();
+    if (pos === undefined) return;
+    if (newRaw === this.node.attrs.raw) return;
+    this.lastCommittedRaw = newRaw;
+    const tr = this.view.state.tr.setNodeMarkup(pos, undefined, {
+      ...this.node.attrs,
+      raw: newRaw,
+    });
+    this.view.dispatch(tr);
+  }
+
+  private renderBody(): void {
+    const doc = this.view.dom.ownerDocument;
+    const editable = this.isEditable();
+    this.lastEditable = editable;
+    this.cells = [];
+    this.rawTextarea = null;
+    this.bodyEl.textContent = '';
+
+    const raw = String(this.node.attrs.raw || '');
+    const parsed = parseGlossTiers(raw, this.lastResolver.defaults);
+
+    this.rawToggleBtn.hidden = !editable || !parsed.ok;
+    this.rawToggleBtn.textContent = this.rawMode ? 'interlinear' : 'raw \\XY';
+
+    if (!parsed.ok || this.rawMode) {
+      this.model = null;
+      this.dom.classList.toggle('is-invalid', !parsed.ok);
+      this.dom.classList.toggle('is-raw', true);
+
+      if (!parsed.ok) {
+        const note = doc.createElement('div');
+        note.className = 'fwmd-gloss-invalid-note';
+        note.textContent = parsed.message;
+        this.bodyEl.appendChild(note);
+      }
+
+      const ta = doc.createElement('textarea');
+      ta.className = 'fwmd-gloss-raw';
+      ta.spellcheck = false;
+      ta.readOnly = !editable;
+      ta.value = raw;
+      ta.rows = Math.max(2, raw.split('\n').length);
+      ta.addEventListener('input', () => {
+        ta.rows = Math.max(2, ta.value.split('\n').length);
+        this.commitRaw(ta.value);
+      });
+      ta.addEventListener('focus', () => this.dom.classList.add('is-focused'));
+      ta.addEventListener('blur', () => this.dom.classList.remove('is-focused'));
+      this.rawTextarea = ta;
+      this.bodyEl.appendChild(ta);
+      return;
+    }
+
+    this.dom.classList.remove('is-invalid', 'is-raw');
+    this.model = parsed;
+
+    const wrap = doc.createElement('div');
+    wrap.className = 'fwmd-flex-wrap';
+
+    const line = doc.createElement('div');
+    line.className = 'fwmd-flex-line';
+
+    const txEffectiveTag = parsed.txInvalidTag
+      ? null
+      : parsed.txTag || this.lastResolver.defaults.vernacular || null;
+    if (txEffectiveTag) {
+      const txWs = this.lastResolver.resolve(txEffectiveTag);
+      if (txWs.direction === 'rtl') {
+        line.setAttribute('dir', 'rtl');
+      }
+    }
+
+    // Left tier-label gutter
+    const labels = doc.createElement('div');
+    labels.className = 'fwmd-flex-labels';
+
+    const addLabel = (text: string, title: string, extraCls?: string) => {
+      const el = doc.createElement('div');
+      el.className = extraCls ? `fwmd-flex-lbl ${extraCls}` : 'fwmd-flex-lbl';
+      el.textContent = text;
+      el.title = title;
+      labels.appendChild(el);
+    };
+
+    addLabel('Word', formatTierTag('tx', parsed.txTag), 'tx');
+    if (parsed.hasMorphemes) {
+      addLabel('Morphemes', formatTierTag('mb', parsed.mbTag));
+      addLabel('Lex. Gloss', formatTierTag('ge', parsed.geTag));
+    }
+    if (parsed.hasPs) {
+      addLabel('Category', formatTierTag('ps', parsed.psTag));
+    }
+    line.appendChild(labels);
+
+    // Word bundles
+    parsed.words.forEach((word, wIdx) => {
+      const wordEl = doc.createElement('div');
+      wordEl.className = 'fwmd-flex-word';
+
+      const txCell = doc.createElement('div');
+      txCell.className = 'fwmd-flex-tx fwmd-flex-cell';
+      const txInput = this.createEditableCell(
+        word.tx,
+        editable,
+        'tx',
+        wIdx,
+        -1,
+        -1,
+        txCell,
+        wordEl,
+      );
+      this.applyTierStyle(txInput, 'vernacular', parsed.txTag, parsed.txInvalidTag);
+      txCell.appendChild(txInput);
+      wordEl.appendChild(txCell);
+
+      if (parsed.hasMorphemes) {
+        const morphsEl = doc.createElement('div');
+        morphsEl.className = 'fwmd-flex-morphs';
+
+        word.morphs.forEach((morph, mIdx) => {
+          const mcol = doc.createElement('div');
+          mcol.className = 'fwmd-flex-mcol';
+
+          // mb
+          const mbCell = doc.createElement('div');
+          mbCell.className = 'fwmd-flex-mb fwmd-flex-cell';
+          const mbInput = this.createEditableCell(
+            morph.mb,
+            editable,
+            'mb',
+            wIdx,
+            mIdx,
+            -1,
+            mbCell,
+            wordEl,
+          );
+          const mbLang = this.applyTierStyle(
+            mbInput,
+            'vernacular',
+            parsed.mbTag,
+            parsed.mbInvalidTag,
+          );
+          mbCell.appendChild(mbInput);
+          if (editable && this.host.openPicker) {
+            mbCell.appendChild(this.createPickerButton('morpheme', wIdx, mIdx, mbLang));
+          }
+          mcol.appendChild(mbCell);
+
+          // ge
+          const geCell = doc.createElement('div');
+          geCell.className = 'fwmd-flex-ge fwmd-flex-cell';
+          const geInput = this.createEditableCell(
+            morph.ge,
+            editable,
+            'ge',
+            wIdx,
+            mIdx,
+            -1,
+            geCell,
+            wordEl,
+          );
+          const geLang = this.applyTierStyle(
+            geInput,
+            'analysis',
+            parsed.geTag,
+            parsed.geInvalidTag,
+          );
+          geCell.appendChild(geInput);
+          if (editable && this.host.openPicker) {
+            geCell.appendChild(this.createPickerButton('gloss', wIdx, mIdx, geLang));
+          }
+          mcol.appendChild(geCell);
+
+          // ps
+          if (parsed.hasPs) {
+            const psCell = doc.createElement('div');
+            psCell.className = 'fwmd-flex-ps fwmd-flex-cell';
+            const psInput = this.createEditableCell(
+              morph.ps ?? '',
+              editable,
+              'ps',
+              wIdx,
+              mIdx,
+              -1,
+              psCell,
+              wordEl,
+            );
+            const psLang = this.applyTierStyle(
+              psInput,
+              'analysis',
+              parsed.psTag,
+              parsed.psInvalidTag,
+            );
+            psCell.appendChild(psInput);
+            if (editable && this.host.openPicker) {
+              psCell.appendChild(this.createPickerButton('gloss', wIdx, mIdx, psLang));
+            }
+            mcol.appendChild(psCell);
+          }
+
+          morphsEl.appendChild(mcol);
+        });
+
+        wordEl.appendChild(morphsEl);
+      }
+
+      line.appendChild(wordEl);
+    });
+
+    wrap.appendChild(line);
+
+    // Free translation / literal / note rows
+    if (parsed.freeTiers.length > 0) {
+      const freeBlock = doc.createElement('div');
+      freeBlock.className = 'fwmd-flex-free-block';
+
+      parsed.freeTiers.forEach((ft, fIdx) => {
+        const row = doc.createElement('div');
+        row.className = 'fwmd-flex-free-row';
+
+        const lbl = doc.createElement('span');
+        lbl.className = 'fwmd-flex-free-lbl';
+        lbl.textContent = FREE_LABELS[ft.marker];
+        lbl.title = formatTierTag(ft.marker, ft.tag);
+
+        const val = this.createEditableCell(
+          ft.text,
+          editable,
+          'free',
+          -1,
+          -1,
+          fIdx,
+          row,
+          null,
+        );
+        val.classList.add('fwmd-flex-free-val');
+        this.applyTierStyle(val, 'analysis', ft.tag, ft.invalidTag);
+
+        row.appendChild(lbl);
+        row.appendChild(val);
+        freeBlock.appendChild(row);
+      });
+
+      wrap.appendChild(freeBlock);
+    }
+
+    this.bodyEl.appendChild(wrap);
+  }
+
+  private createPickerButton(
+    kind: 'morpheme' | 'gloss',
+    wordIdx: number,
+    morphIdx: number,
+    lang?: string,
+  ): HTMLButtonElement {
+    const doc = this.view.dom.ownerDocument;
+    const btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.className = 'fwmd-flex-picker-btn';
+    btn.tabIndex = -1;
+    btn.contentEditable = 'false';
+    btn.title = kind === 'morpheme' ? 'Pick morpheme' : 'Pick gloss';
+    btn.textContent = '▾';
+    btn.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    btn.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!this.host.openPicker || !this.model) return;
+      const word = this.model.words[wordIdx];
+      const morph = word?.morphs[morphIdx];
+      if (!word || !morph) return;
+      const result = await this.host.openPicker({
+        kind,
+        word: word.tx,
+        morpheme: morph.mb,
+        lang,
+      });
+      if (!result || !this.model) return;
+      if (result.text !== undefined) morph.mb = result.text;
+      if (result.gloss !== undefined) morph.ge = result.gloss;
+      if (result.pos !== undefined && this.model.hasPs) morph.ps = result.pos;
+      const newRaw = serializeGlossTiers(this.model);
+      this.commitRaw(newRaw);
+      this.renderBody();
+    });
+    return btn;
+  }
+
+  private createEditableCell(
+    value: string,
+    editable: boolean,
+    kind: CellEntry['kind'],
+    wordIdx: number,
+    morphIdx: number,
+    freeIdx: number,
+    container: HTMLElement,
+    wordEl: HTMLElement | null,
+  ): HTMLSpanElement {
+    const doc = this.view.dom.ownerDocument;
+    const span = doc.createElement('span');
+    span.className = 'fwmd-flex-cell-input';
+    span.contentEditable = editable ? 'true' : 'false';
+    span.spellcheck = false;
+    span.textContent = value;
+
+    const entry: CellEntry = {
+      el: span,
+      kind,
+      wordIdx,
+      morphIdx,
+      freeIdx,
+      container,
+      wordEl,
+    };
+    const cellIndex = this.cells.length;
+    this.cells.push(entry);
+
+    span.addEventListener('focus', () => {
+      this.dom.classList.add('is-focused');
+      this.dom.querySelectorAll('.is-sandbox').forEach((el) => el.classList.remove('is-sandbox'));
+      this.dom.querySelectorAll('.is-active').forEach((el) => el.classList.remove('is-active'));
+      if (wordEl) wordEl.classList.add('is-sandbox');
+      container.classList.add('is-active');
+    });
+
+    span.addEventListener('blur', () => {
+      // Restore previous value if user left a word/morpheme cell completely blank
+      if (kind !== 'free' && (span.textContent ?? '').trim() === '' && this.model) {
+        if (kind === 'tx') span.textContent = this.model.words[wordIdx]?.tx ?? '?';
+        else if (kind === 'mb') span.textContent = this.model.words[wordIdx]?.morphs[morphIdx]?.mb ?? '?';
+        else if (kind === 'ge') span.textContent = this.model.words[wordIdx]?.morphs[morphIdx]?.ge ?? '?';
+        else if (kind === 'ps') span.textContent = this.model.words[wordIdx]?.morphs[morphIdx]?.ps ?? '?';
+      }
+      setTimeout(() => {
+        const active = doc.activeElement;
+        if (!active || !this.dom.contains(active)) {
+          this.dom.classList.remove('is-focused');
+          this.dom.querySelectorAll('.is-sandbox').forEach((el) => el.classList.remove('is-sandbox'));
+          this.dom.querySelectorAll('.is-active').forEach((el) => el.classList.remove('is-active'));
+        }
+      }, 0);
+    });
+
+    span.addEventListener('paste', (e) => {
+      e.preventDefault();
+      const plain = (e.clipboardData?.getData('text/plain') ?? '').replace(/[\r\n]+/g, ' ');
+      const cleaned = kind === 'free' ? plain : plain.replace(/\s+/g, '');
+      const sel = doc.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const tn = doc.createTextNode(cleaned);
+        range.insertNode(tn);
+        range.setStartAfter(tn);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } else {
+        span.textContent = (span.textContent ?? '') + cleaned;
+      }
+      this.handleCellInput(entry, span.textContent ?? '');
+    });
+
+    span.addEventListener('input', () => {
+      this.handleCellInput(entry, span.textContent ?? '');
+    });
+
+    span.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        span.blur();
+        this.view.focus();
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.moveVertical(entry, 1);
+        return;
+      }
+      if (e.key === 'Tab') {
+        const nextIdx = e.shiftKey ? cellIndex - 1 : cellIndex + 1;
+        if (nextIdx >= 0 && nextIdx < this.cells.length) {
+          e.preventDefault();
+          this.focusCell(this.cells[nextIdx]);
+        }
+        return;
+      }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        this.moveVertical(entry, e.key === 'ArrowDown' ? 1 : -1);
+      }
+    });
+
+    return span;
+  }
+
+  private handleCellInput(entry: CellEntry, rawValue: string): void {
+    if (!this.model) return;
+    if (entry.kind === 'free') {
+      const cleaned = rawValue.replace(/[\r\n]+/g, ' ').replace(/\s+$/, '');
+      const ft = this.model.freeTiers[entry.freeIdx];
+      if (!ft) return;
+      ft.text = cleaned;
+      this.commitRaw(serializeGlossTiers(this.model));
+      return;
+    }
+
+    const cleaned = rawValue.replace(/\s+/g, '');
+    if (cleaned === '') return;
+
+    const word = this.model.words[entry.wordIdx];
+    if (!word) return;
+    if (entry.kind === 'tx') {
+      word.tx = cleaned;
+    } else {
+      const morph = word.morphs[entry.morphIdx];
+      if (!morph) return;
+      if (entry.kind === 'mb') morph.mb = cleaned;
+      else if (entry.kind === 'ge') morph.ge = cleaned;
+      else if (entry.kind === 'ps') morph.ps = cleaned;
+    }
+    this.commitRaw(serializeGlossTiers(this.model));
+  }
+
+  private focusCell(entry: CellEntry | undefined): void {
+    if (!entry) return;
+    entry.el.focus();
+    const doc = this.view.dom.ownerDocument;
+    const sel = doc.getSelection();
+    if (sel) {
+      const range = doc.createRange();
+      range.selectNodeContents(entry.el);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  }
+
+  private moveVertical(entry: CellEntry, delta: 1 | -1): void {
+    const tiers: CellEntry['kind'][] = ['tx'];
+    if (this.model?.hasMorphemes) tiers.push('mb', 'ge');
+    if (this.model?.hasPs) tiers.push('ps');
+    if (this.model && this.model.freeTiers.length > 0) tiers.push('free');
+
+    if (entry.kind === 'free') {
+      const nextFree = entry.freeIdx + delta;
+      if (nextFree >= 0 && nextFree < (this.model?.freeTiers.length ?? 0)) {
+        const target = this.cells.find((c) => c.kind === 'free' && c.freeIdx === nextFree);
+        this.focusCell(target);
+        return;
+      }
+      if (delta < 0) {
+        const prevKind = tiers[tiers.length - 2];
+        const target = [...this.cells].reverse().find((c) => c.kind === prevKind);
+        this.focusCell(target);
+      }
+      return;
+    }
+
+    const curTierIdx = tiers.indexOf(entry.kind);
+    const nextTierIdx = curTierIdx + delta;
+    if (nextTierIdx < 0 || nextTierIdx >= tiers.length) return;
+    const nextKind = tiers[nextTierIdx];
+
+    if (nextKind === 'free') {
+      this.focusCell(this.cells.find((c) => c.kind === 'free' && c.freeIdx === 0));
+      return;
+    }
+    if (nextKind === 'tx') {
+      this.focusCell(this.cells.find((c) => c.kind === 'tx' && c.wordIdx === entry.wordIdx));
+      return;
+    }
+    const targetMorph = entry.morphIdx >= 0 ? entry.morphIdx : 0;
+    const target = this.cells.find(
+      (c) =>
+        c.kind === nextKind &&
+        c.wordIdx === entry.wordIdx &&
+        c.morphIdx === targetMorph,
+    );
+    this.focusCell(target);
+  }
+
+  update(node: PmNode, decorations: readonly Decoration[]): boolean {
+    if (node.type !== this.node.type) return false;
+    this.node = node;
+    this.updateNumber(decorations);
+
+    const editable = this.isEditable();
+    const resolver = getWsResolverFromState(this.view.state);
+    const nextRaw = String(node.attrs.raw || '');
+    const editableChanged = editable !== this.lastEditable;
+    const resolverChanged = resolver !== this.lastResolver;
+    this.lastResolver = resolver;
+
+    if (nextRaw !== this.lastCommittedRaw || editableChanged || resolverChanged) {
+      this.lastCommittedRaw = nextRaw;
+      if (this.rawTextarea && !editableChanged && nextRaw !== this.rawTextarea.value) {
+        this.rawTextarea.value = nextRaw;
+      } else {
+        this.renderBody();
+      }
+    }
+    return true;
+  }
+
+  stopEvent(event: Event): boolean {
+    if (
+      event.type === 'keydown' &&
+      event instanceof KeyboardEvent &&
+      (event.ctrlKey || event.metaKey) &&
+      (event.key === 'z' || event.key === 'y' || event.key === 'Z')
+    ) {
+      return false;
+    }
+    const target = event.target as Node | null;
+    if (!target) return false;
+    if (target === this.numEl || target === this.dom) return false;
+    return this.bodyEl.contains(target) || target === this.rawToggleBtn;
+  }
+
+  ignoreMutation(): boolean {
+    return true;
+  }
+
+  selectNode(): void {
+    this.dom.classList.add('ProseMirror-selectednode');
+  }
+
+  deselectNode(): void {
+    this.dom.classList.remove('ProseMirror-selectednode');
+  }
+}
