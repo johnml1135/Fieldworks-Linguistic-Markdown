@@ -1,0 +1,28 @@
+# 0007. Standalone phased VS Code extension and boundary
+
+Status: accepted (2026-12-17)
+
+## Context
+
+Vern ADR 0004 split Vern's Grammar Guide stack and CodeMirror 6 live editor into this repository (`vern-guide-editor`, parked at `9bc0a31`) so three extensions could coexist: Vern (PanGloss showcase), FieldWorks Markdown (`johnml1135/Fieldworks-Markdown`), and Motif (requiring both). Keeping `.fwdata` reading and the Grammar Guide tree here would duplicate `.fwdata` access across all three extensions. At the same time, building a full custom WYSIWYG editor does not need to block multi-language rendering in VS Code.
+
+## Decision
+
+Build `johnml1135.fwmd` at `packages/vscode` (referencing `packages/markdown-it-fwmd` via npm workspaces) on a clean branch off `main`, with zero required `extensionDependencies` and no `.fwdata` reader, PanGloss engine, or Grammar Guide tree. Standardize on **FieldWorks Markdown** (`FWMD` / `fwmd.*`) and `markdown-it-fwmd` as the single JavaScript source of truth. Ship in two phases:
+
+- **Phase 1 (native VS Code preview and checks):** Keep `.fw.md` as `languageId: "markdown"` so VS Code's built-in Markdown preview and Vern's spell check, hover, search, and Words continue working natively. Register `markdown.markdownItPlugins` wrapping `markdown-it-fwmd` (gated strictly to documents declaring `fwmd: 1` front matter so ordinary `.md` files are untouched), `markdown.previewStyles` (dual fonts, `unicode-bidi: isolate`, RTL, and aligned `{.gloss}` tables), off-thread `check()` diagnostics for `fwmd.*`, a TextMate grammar injection into `text.html.markdown`, and a minimal `FwmdApi` v1 for cached writing-system overrides. Editing stays in VS Code's plain-text editor; dual fonts render in the preview pane.
+- **Phase 2 (embeddable WYSIWYG editor):** Add a host-agnostic, embeddable WYSIWYG editor package (`@fwmd/editor`), targeting raw **ProseMirror** fed by `markdown-it-fwmd` and gated on a short spike covering 1 MB file performance, per-block verbatim serialization, and per-block offset mapping for Vern diagnostics and hover. Wire it into the same `johnml1135.fwmd` extension as a `CustomTextEditorProvider` (using ProseMirror's `editable: false` for read-only viewing rather than a separate preview panel), and keep it framework-agnostic so Motif, Vern, Paratext 10, and websites can embed it.
+
+## Considered Options
+
+- **Re-homing Vern's full Grammar Guide extension (including `packages/fieldworks`):** Rejected to avoid three extensions independently reading and caching `.fwdata`.
+- **`paranext/scripture-editors` (Lexical):** Rejected. It uses stock Lexical (no fork), is tightly coupled to USJ/USFM with minimal font and BiDi handling, and carries heavy caret-guard machinery for editing raw markers inside a rich-text tree.
+- **Building Phase 2 on CodeMirror 6 (`packages/fwmd-live`) instead of ProseMirror:** Deferred. ProseMirror is the Phase 2 target for true WYSIWYG (no `[word]{.v}` brackets on the caret line and cleaner mixed LTR/RTL editing), while `vern-guide-editor` remains untouched as an archive.
+- **Keeping a separate React preview panel (`GuideView`):** Rejected. In Phase 1, VS Code's built-in Markdown preview handles rendering; in Phase 2, ProseMirror's `editable: false` and `markdown-it-fwmd` cover interactive read-only and static HTML rendering without duplication.
+
+## Consequences
+
+- Narrows Vern ADR 0004's "Guide preview, live editor and format" phrasing: Motif owns `.fwdata`, the Grammar Guide tree, working copies, and `motif-*` semantics; Vern owns PanGloss; this repository owns the FWMD format, `markdown-it-fwmd`, and viewing/editing FWMD documents.
+- `vern-guide-editor` stays parked and untouched as a reference archive for cherry-picking reusable plumbing (off-thread `check()` worker, `fwmd: 1` marker, grammar, gloss/RTL CSS, conformance fixtures, and `CustomTextEditorProvider` reveal patterns).
+- Phase 1 ships dual-font preview immediately with minimal code, while dual-font inline typing and embeddable rich-text editing wait for Phase 2.
+- Companion extensions optionally plug into `FwmdApi` (writing-system overrides in Phase 1; diagnostics/hover/quick fixes, custom block renderers, and pickers in Phase 2).
