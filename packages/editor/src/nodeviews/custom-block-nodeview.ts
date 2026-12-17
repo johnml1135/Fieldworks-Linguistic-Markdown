@@ -22,6 +22,7 @@ export class CustomBlockNodeView implements NodeView {
   private instance: CustomBlockInstance | null = null;
   private badgeEl: HTMLDivElement | null = null;
   private lastEditable: boolean;
+  private unsubscribeEditable?: () => void;
 
   constructor(
     node: PmNode,
@@ -29,9 +30,17 @@ export class CustomBlockNodeView implements NodeView {
     private readonly getPos: () => number | undefined,
     host: FwmdEditorHost,
     private readonly isEditable: () => boolean,
+    subscribeEditable?: (cb: () => void) => () => void,
   ) {
     this.node = node;
     this.lastEditable = isEditable();
+    this.unsubscribeEditable = subscribeEditable?.(() => {
+      const editable = this.isEditable();
+      if (editable !== this.lastEditable) {
+        this.lastEditable = editable;
+        this.instance?.update?.(this.node.textContent, editable);
+      }
+    });
 
     const doc = view.dom.ownerDocument;
     const info = String(node.attrs.info || '');
@@ -45,6 +54,7 @@ export class CustomBlockNodeView implements NodeView {
         body: node.textContent,
         editable: this.lastEditable,
         updateBody: (next: string) => {
+          if (!this.isEditable()) return;
           const pos = this.getPos();
           if (pos === undefined) return;
           const current = this.view.state.doc.nodeAt(pos);
@@ -131,6 +141,8 @@ export class CustomBlockNodeView implements NodeView {
   }
 
   destroy(): void {
+    this.unsubscribeEditable?.();
+    this.unsubscribeEditable = undefined;
     this.instance?.destroy?.();
     this.instance = null;
   }

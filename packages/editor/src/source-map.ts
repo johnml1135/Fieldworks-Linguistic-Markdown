@@ -6,6 +6,7 @@ export interface OffsetRun {
   pmRelTo: number;
   mdRelFrom: number;
   mdRelTo: number;
+  atom?: boolean;
 }
 
 export interface SourceMapBlock {
@@ -69,11 +70,46 @@ class BlockAligner {
     const type = node.type.name;
 
     if (type === 'front_matter' || type === 'gloss_block' || type === 'horizontal_rule' || type === 'raw_html_block') {
+      if (pmBase === 0) {
+        this.runs.push({
+          pmRelFrom: 0,
+          pmRelTo: node.nodeSize,
+          mdRelFrom: 0,
+          mdRelTo: this.raw.length,
+          atom: true,
+        });
+        return;
+      }
+      const startMd = this.mdPos;
+      if (type === 'gloss_block') {
+        const fence = String(node.attrs.fence || '```');
+        const fenceCh = fence[0] || '`';
+        const openNl = this.raw.indexOf('\n', this.mdPos);
+        if (openNl >= 0) {
+          this.mdPos = openNl + 1;
+          while (this.mdPos < this.raw.length) {
+            const lineStart = this.mdPos;
+            const nl = this.raw.indexOf('\n', lineStart);
+            const lineEnd = nl >= 0 ? nl : this.raw.length;
+            const lineText = this.raw.slice(lineStart, lineEnd).replace(/^[ \t>]+/, '');
+            this.mdPos = nl >= 0 ? nl + 1 : this.raw.length;
+            if (lineText.startsWith(fence) && new RegExp(`^\\${fenceCh}{${fence.length},}\\s*$`).test(lineText)) {
+              break;
+            }
+          }
+        } else {
+          this.mdPos = this.raw.length;
+        }
+      } else {
+        const nl = this.raw.indexOf('\n', this.mdPos);
+        this.mdPos = nl >= 0 ? nl + 1 : this.raw.length;
+      }
       this.runs.push({
         pmRelFrom: pmBase,
         pmRelTo: pmBase + node.nodeSize,
-        mdRelFrom: 0,
-        mdRelTo: this.raw.length,
+        mdRelFrom: startMd,
+        mdRelTo: Math.max(startMd, this.mdPos),
+        atom: true,
       });
       return;
     }
@@ -635,6 +671,10 @@ export class SourceMap {
     if (mdNorm <= block.mdNormFrom) return block.pmFrom;
     if (mdNorm > block.mdNormTo) return block.pmTo;
 
+    if (block.node.isAtom && !block.node.isInline) {
+      return mdNorm < block.mdNormTo ? block.pmFrom : block.pmTo;
+    }
+
     const mdRel = mdNorm - block.mdNormFrom;
     const runs = getBlockRuns(block.node, block.raw);
     if (runs.length === 0) return block.pmFrom;
@@ -651,6 +691,9 @@ export class SourceMap {
       return block.pmFrom + r.pmRelFrom;
     }
     if (mdRel <= r.mdRelTo) {
+      if (r.atom) {
+        return mdRel < r.mdRelTo ? block.pmFrom + r.pmRelFrom : block.pmFrom + r.pmRelTo;
+      }
       const delta = mdRel - r.mdRelFrom;
       return block.pmFrom + Math.min(r.pmRelTo, r.pmRelFrom + delta);
     }
@@ -666,7 +709,31 @@ export class SourceMap {
   }
 
   mdRangeToPm(from: number, to: number): { from: number; to: number } {
-    return { from: this.mdToPm(from), to: this.mdToPm(to) };
+    const pmFrom = this.mdToPm(from);
+    const pmTo = this.mdToPm(to);
+    if (to > from && pmTo === pmFrom) {
+      const mdNormFrom = this.lineIndex.origToNorm(from);
+      const idx = upperBound(this.mdNormStarts, mdNormFrom);
+      const block = this.blocks[idx];
+      if (block) {
+        if (block.node.isAtom && !block.node.isInline && pmFrom === block.pmFrom) {
+          return { from: block.pmFrom, to: block.pmTo };
+        }
+        const runs = getBlockRuns(block.node, block.raw);
+        const mdRel = mdNormFrom - block.mdNormFrom;
+        for (const r of runs) {
+          if (
+            r.atom &&
+            mdRel >= r.mdRelFrom &&
+            mdRel < r.mdRelTo &&
+            pmFrom === block.pmFrom + r.pmRelFrom
+          ) {
+            return { from: block.pmFrom + r.pmRelFrom, to: block.pmFrom + r.pmRelTo };
+          }
+        }
+      }
+    }
+    return { from: pmFrom, to: pmTo };
   }
 
   offsetToLineChar(offset: number): LineChar {

@@ -1,5 +1,5 @@
 export * from './core.js';
-export { createFwmdEditor } from './editor.js';
+export { createFwmdEditor, createFwmdEditorState, type EditorStateOptions } from './editor.js';
 export {
   isValidBcp47Tag,
   morphsOfToken,
@@ -49,6 +49,7 @@ export {
 } from './plugins/example-numbers.js';
 export {
   activeSpanInfoEquals,
+  escapeCssFontName,
   getActiveWritingSystemFromState,
   getWsResolverFromState,
   setWritingSystemsMeta,

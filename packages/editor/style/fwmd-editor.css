@@ -294,6 +294,18 @@
   padding-inline-end: 58px;
 }
 
+.fwmd-gloss.is-rtl .fwmd-gloss-raw-toggle {
+  inset-inline-end: auto;
+  inset-inline-start: 8px;
+  left: 8px;
+  right: auto;
+}
+
+.fwmd-gloss.is-rtl .fwmd-flex-wrap {
+  padding-inline-end: 0;
+  padding-inline-start: 58px;
+}
+
 .fwmd-flex-line {
   display: flex;
   flex-wrap: wrap;

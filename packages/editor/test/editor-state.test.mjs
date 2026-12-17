@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { undo } from 'prosemirror-history';
 import { EditorState, TextSelection } from 'prosemirror-state';
 import {
+  createFwmdEditor,
+  createFwmdEditorState,
   createWsResolver,
   diagnosticsPlugin,
   diagnosticsPluginKey,
+  escapeCssFontName,
   exampleNumbersPlugin,
   exitWritingSystem,
   fwmdSchema,
@@ -22,6 +26,9 @@ import {
   wsDecorationsPlugin,
   wsDecorationsPluginKey,
 } from '@fwmd/editor';
+import { CustomBlockNodeView } from '../dist/nodeviews/custom-block-nodeview.js';
+import { FrontMatterNodeView } from '../dist/nodeviews/front-matter-nodeview.js';
+import { GlossNodeView } from '../dist/nodeviews/gloss-nodeview.js';
 
 function findTextOffset(doc, needle) {
   let found = -1;
@@ -320,4 +327,424 @@ test('diagnostics plugin: maps MD offsets via SourceMap, tracks edits via tr.map
   );
   assert.equal(diagnosticsPluginKey.getState(state)?.version, 2);
   assert.equal(getDiagnosticsAtPos(state, shiftedPm, shiftedPm + 4).length, 1);
+});
+
+test('regression 1: SourceMap mdToPm / mdRangeToPm inside front_matter and gloss_block never spills to next block or EOF', () => {
+  const src = [
+    '---',
+    'fwmd: 1',
+    'vernacular: seh',
+    '---',
+    '',
+    'Paragraph before.',
+    '',
+    '```{.gloss #g1}',
+    '\\tx-seh  ndapalita',
+    '\\mb-seh  nda- pa- lit -a',
+    '\\ge-en   1SG- PST- buy -FV',
+    '```',
+    '',
+    '::: {.example #grp}',
+    '',
+    '```{.gloss #g2a}',
+    '\\tx-seh  mwana',
+    '```',
+    '',
+    ':::',
+    '',
+    '```{.gloss #g-eof}',
+    '\\tx-seh  bukhu',
+    '\\mb-seh  bukhu',
+    '\\ge-en   book',
+    '```',
+  ].join('\n');
+
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  const sm = parsed.sourceMap;
+  const fmPm = 0; // front_matter at pos 0, nodeSize 1
+  const fmVern = src.indexOf('vernacular: seh');
+  assert.equal(sm.mdToPm(fmVern), fmPm);
+  assert.deepEqual(sm.mdRangeToPm(fmVern, fmVern + 'vernacular'.length), {
+    from: fmPm,
+    to: fmPm + 1,
+  });
+
+  let g1Pm = -1;
+  let g2aPm = -1;
+  let gEofPm = -1;
+  parsed.doc.descendants((node, pos) => {
+    if (node.type.name === 'gloss_block') {
+      if (node.attrs.id === 'g1') g1Pm = pos;
+      if (node.attrs.id === 'g2a') g2aPm = pos;
+      if (node.attrs.id === 'g-eof') gEofPm = pos;
+    }
+  });
+  assert.ok(g1Pm > 0 && g2aPm > g1Pm && gEofPm > g2aPm);
+
+  // Inside middle gloss_block \mb tier -> must map to g1Pm (not g1Pm + 1 = next paragraph/div)
+  const g1Mb = src.indexOf('\\mb-seh  nda-');
+  assert.equal(sm.mdToPm(g1Mb), g1Pm);
+  assert.deepEqual(sm.mdRangeToPm(g1Mb, g1Mb + 7), { from: g1Pm, to: g1Pm + 1 });
+
+  // Inside nested gloss_block in .example fenced_div -> must map to g2aPm
+  const g2aTx = src.indexOf('\\tx-seh  mwana');
+  assert.equal(sm.mdToPm(g2aTx), g2aPm);
+  assert.deepEqual(sm.mdRangeToPm(g2aTx, g2aTx + 7), { from: g2aPm, to: g2aPm + 1 });
+
+  // Inside EOF gloss_block -> must map to gEofPm (never EOF = doc.content.size)
+  const gEofGe = src.indexOf('\\ge-en   book');
+  assert.equal(sm.mdToPm(gEofGe), gEofPm);
+  assert.ok(sm.mdToPm(gEofGe) < parsed.doc.content.size);
+  assert.deepEqual(sm.mdRangeToPm(gEofGe, gEofGe + 6), {
+    from: gEofPm,
+    to: gEofPm + 1,
+  });
+});
+
+function createFakeDom() {
+  class FakeClassList {
+    constructor(el) {
+      this.el = el;
+      this.set = new Set();
+    }
+    _sync() {
+      this.el._className = [...this.set].join(' ');
+    }
+    add(...names) {
+      for (const n of names) if (n) this.set.add(n);
+      this._sync();
+    }
+    remove(...names) {
+      for (const n of names) this.set.delete(n);
+      this._sync();
+    }
+    toggle(name, force) {
+      if (force === undefined) {
+        if (this.set.has(name)) this.set.delete(name);
+        else this.set.add(name);
+      } else if (force) {
+        this.set.add(name);
+      } else {
+        this.set.delete(name);
+      }
+      this._sync();
+    }
+    contains(name) {
+      return this.set.has(name);
+    }
+  }
+
+  class FakeElement {
+    constructor(tagName, ownerDocument) {
+      this.tagName = tagName.toUpperCase();
+      this.ownerDocument = ownerDocument;
+      this.children = [];
+      this.parentNode = null;
+      this.style = {};
+      this.attrs = {};
+      this._className = '';
+      this.classList = new FakeClassList(this);
+      this.hidden = false;
+      this.readOnly = false;
+      this.contentEditable = 'inherit';
+      this.value = '';
+      this._textContent = '';
+      this.title = '';
+      this.spellcheck = false;
+      this.rows = 0;
+      this.type = '';
+      this.tabIndex = 0;
+      this.listeners = new Map();
+    }
+    get className() {
+      return this._className;
+    }
+    set className(val) {
+      this._className = val;
+      this.classList.set = new Set(String(val).split(/\s+/).filter(Boolean));
+    }
+    get textContent() {
+      if (this.children.length > 0) {
+        return this.children.map((c) => c.textContent).join('');
+      }
+      return this._textContent;
+    }
+    set textContent(val) {
+      this.children = [];
+      this._textContent = String(val ?? '');
+    }
+    appendChild(child) {
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    remove() {
+      if (this.parentNode) {
+        this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+        this.parentNode = null;
+      }
+    }
+    setAttribute(k, v) {
+      this.attrs[k] = String(v);
+    }
+    getAttribute(k) {
+      return this.attrs[k] ?? null;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    removeEventListener(type, fn) {
+      const list = this.listeners.get(type);
+      if (list) this.listeners.set(type, list.filter((f) => f !== fn));
+    }
+    contains(other) {
+      if (!other) return false;
+      if (other === this) return true;
+      return this.children.some((c) => c.contains(other));
+    }
+    querySelectorAll(selector) {
+      const cls = selector.startsWith('.') ? selector.slice(1) : null;
+      const out = [];
+      const walk = (el) => {
+        for (const c of el.children) {
+          if (cls && c.classList.contains(cls)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+  }
+
+  const doc = {
+    activeElement: null,
+    createElement(tag) {
+      return new FakeElement(tag, doc);
+    },
+    getSelection() {
+      return null;
+    },
+  };
+  doc.body = doc.createElement('body');
+  return doc;
+}
+
+test('regression 2: setEditable(false) updates NodeViews via listener contract and guards applyEdits / updateBody', () => {
+  const doc = createFakeDom();
+  const src = [
+    '---',
+    'fwmd: 1',
+    'vernacular: seh',
+    'analysis: en',
+    '---',
+    '',
+    '```{.gloss #g1}',
+    '\\tx-seh  ndapalita',
+    '\\mb-seh  nda-pa-lit-a',
+    '\\ge-en   1SG-PST-buy-FV',
+    '```',
+    '',
+    '```motif-query',
+    'SELECT * FROM lexicon',
+    '```',
+  ].join('\n');
+
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  const state = createFwmdEditorState(parsed.doc);
+  const dispatches = [];
+  const fakeView = {
+    dom: { ownerDocument: doc },
+    state,
+    dispatch(tr) {
+      dispatches.push(tr);
+      fakeView.state = fakeView.state.apply(tr);
+    },
+  };
+
+  let editable = true;
+  const listeners = new Set();
+  const subscribeEditable = (cb) => {
+    listeners.add(cb);
+    return () => listeners.delete(cb);
+  };
+  const setEditableFlag = (next) => {
+    editable = next;
+    for (const cb of listeners) cb();
+  };
+
+  let fmNode;
+  let fmPos = -1;
+  let glossNode;
+  let glossPos = -1;
+  let codeNode;
+  let codePos = -1;
+  state.doc.descendants((node, pos) => {
+    if (node.type.name === 'front_matter') { fmNode = node; fmPos = pos; }
+    if (node.type.name === 'gloss_block') { glossNode = node; glossPos = pos; }
+    if (node.type.name === 'code_block') { codeNode = node; codePos = pos; }
+  });
+
+  const fmNv = new FrontMatterNodeView(fmNode, fakeView, () => fmPos, () => editable, subscribeEditable);
+  const glossNv = new GlossNodeView(
+    glossNode,
+    fakeView,
+    () => glossPos,
+    {},
+    () => editable,
+    [],
+    subscribeEditable,
+  );
+
+  const customUpdates = [];
+  let capturedUpdateBody;
+  const customNv = new CustomBlockNodeView(
+    codeNode,
+    fakeView,
+    () => codePos,
+    {
+      renderCustomBlock(ctx) {
+        capturedUpdateBody = ctx.updateBody;
+        customUpdates.push(ctx.editable);
+        return {
+          dom: doc.createElement('div'),
+          update(_body, nextEditable) {
+            customUpdates.push(nextEditable);
+          },
+        };
+      },
+    },
+    () => editable,
+    subscribeEditable,
+  );
+
+  assert.equal(listeners.size, 3);
+  assert.equal(fmNv.dom.querySelectorAll('.fwmd-fm-textarea')[0].readOnly, false);
+  assert.equal(glossNv.dom.querySelectorAll('.fwmd-gloss-raw-toggle')[0].hidden, false);
+  assert.ok(glossNv.dom.querySelectorAll('.fwmd-flex-cell-input').every((c) => c.contentEditable === 'true'));
+
+  // Flip to read-only via listener (no ProseMirror doc change)
+  setEditableFlag(false);
+  assert.equal(fmNv.dom.querySelectorAll('.fwmd-fm-textarea')[0].readOnly, true);
+  assert.equal(glossNv.dom.querySelectorAll('.fwmd-gloss-raw-toggle')[0].hidden, true);
+  assert.ok(glossNv.dom.querySelectorAll('.fwmd-flex-cell-input').every((c) => c.contentEditable === 'false'));
+  assert.deepEqual(customUpdates, [true, false]);
+
+  // CustomBlockNodeView updateBody is ignored when read-only
+  const beforeDispatches = dispatches.length;
+  capturedUpdateBody('MUTATED');
+  assert.equal(dispatches.length, beforeDispatches);
+
+  // Destroy unsubscribes cleanly
+  fmNv.destroy();
+  glossNv.destroy();
+  customNv.destroy();
+  assert.equal(listeners.size, 0);
+
+  // FwmdEditor.applyEdits guard when editable: false (using conflict path that avoids DOM EditorView)
+  let changeCalls = 0;
+  const roEditor = createFwmdEditor(doc.createElement('div'), '<<<<<<< HEAD\na\n=======\nb\n>>>>>>> c\n', {
+    editable: false,
+    onError() {},
+    onChange() {
+      changeCalls++;
+    },
+  });
+  roEditor.applyEdits([{ from: 0, to: 100, insert: 'clean text' }]);
+  assert.equal(changeCalls, 0);
+  assert.ok(roEditor.getText().includes('<<<<<<< HEAD'));
+  roEditor.destroy();
+});
+
+test('regression 3: editing a fenced_div preserves fwmd-ws-div on an adjacent fenced_div', () => {
+  const src = [
+    '::: {lang=ar dir=rtl}',
+    '',
+    'First div text.',
+    '',
+    ':::',
+    '',
+    '::: {lang=seh}',
+    '',
+    'Second div text.',
+    '',
+    ':::',
+  ].join('\n');
+
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = EditorState.create({
+    schema: fwmdSchema,
+    doc: parsed.doc,
+    plugins: [wsDecorationsPlugin()],
+  });
+
+  const firstDiv = state.doc.child(0);
+  const firstDivEnd = firstDiv.nodeSize;
+
+  // Edit inside the second fenced_div
+  const editPos = findTextOffset(state.doc, 'Second');
+  assert.ok(editPos > firstDivEnd);
+  state = state.apply(state.tr.insertText('Edited ', editPos, editPos));
+
+  const decos = wsDecorationsPluginKey.getState(state).decorations;
+  const firstDivDecos = decos
+    .find(0, firstDivEnd)
+    .filter((d) => d.from === 0 && d.to === firstDivEnd && d.type?.attrs?.class?.includes('fwmd-ws-div'));
+  assert.equal(firstDivDecos.length, 1);
+  assert.equal(firstDivDecos[0].type.attrs.lang, 'ar');
+  assert.equal(firstDivDecos[0].type.attrs.dir, 'rtl');
+});
+
+test("regression 4: font-family CSS escaping escapes \\\\ and ' cleanly", () => {
+  assert.equal(escapeCssFontName("Foo\\Bar'Baz"), "Foo\\\\Bar\\'Baz");
+
+  const src = 'Text [word]{lang=seh}.';
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  const state = EditorState.create({
+    schema: fwmdSchema,
+    doc: parsed.doc,
+    plugins: [
+      wsDecorationsPlugin({
+        initialHostWs: { seh: { font: "Charis\\Test'Font" } },
+      }),
+    ],
+  });
+
+  const wPos = findTextOffset(state.doc, 'word');
+  const decos = wsDecorationsPluginKey.getState(state).decorations.find(wPos, wPos + 4);
+  assert.equal(decos.length, 1);
+  assert.ok(decos[0].type.attrs.style.includes("font-family: 'Charis\\\\Test\\'Font'"));
+});
+
+test('regression 5: external setText resets history state so undo returns false and cannot revert onto synced text', () => {
+  const initial = 'Alpha paragraph.';
+  const synced = 'Synced external paragraph.';
+  const p1 = parseFwmd(initial);
+  const p2 = parseFwmd(synced);
+  assert.equal(p1.ok, true);
+  assert.equal(p2.ok, true);
+  if (!p1.ok || !p2.ok) return;
+
+  // Edit at boundary pos 1 (inside paragraph starting at 0)
+  let state = createFwmdEditorState(p1.doc);
+  state = state.apply(state.tr.insertText('Edited ', 1, 1));
+  assert.equal(state.doc.textContent, 'Edited Alpha paragraph.');
+  assert.equal(undo(state), true);
+
+  // External setText replaces EditorState via createFwmdEditorState(p2.doc)
+  const resetState = createFwmdEditorState(p2.doc);
+  assert.equal(undo(resetState), false);
+  assert.equal(resetState.doc.textContent, 'Synced external paragraph.');
 });

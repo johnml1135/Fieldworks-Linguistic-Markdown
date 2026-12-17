@@ -26,10 +26,17 @@ function readMetaFromDoc(doc: PmNode): Meta | null {
   return null;
 }
 
+export function escapeCssFontName(font: string): string {
+  return font
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/[\r\n<>";]/g, '');
+}
+
 function buildStyleAttr(font?: string, fontSizeScale?: number): string {
   const parts: string[] = ['unicode-bidi: isolate'];
   if (font) {
-    parts.push(`font-family: '${font.replace(/'/g, "\\'")}'`);
+    parts.push(`font-family: '${escapeCssFontName(font)}'`);
   }
   if (fontSizeScale !== undefined && fontSizeScale !== 1) {
     parts.push(`font-size: ${fontSizeScale}em`);
@@ -317,7 +324,9 @@ export function wsDecorationsPlugin(options: {
           baseDecorations = baseDecorations.map(tr.mapping, tr.doc);
           const ranges = getChangedTopLevelRanges(tr, tr.doc);
           for (const [bFrom, bTo] of ranges) {
-            const existing = baseDecorations.find(bFrom, bTo);
+            const existing = baseDecorations
+              .find(bFrom, bTo)
+              .filter((d) => d.from >= bFrom && d.to <= bTo);
             if (existing.length > 0) {
               baseDecorations = baseDecorations.remove(existing);
             }

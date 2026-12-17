@@ -8,8 +8,59 @@ import {
 } from '../gloss-model.js';
 import type { FwmdEditorHost } from '../host.js';
 import { getExampleNumber } from '../plugins/example-numbers.js';
-import { getWsResolverFromState } from '../plugins/ws-decorations.js';
+import { escapeCssFontName, getWsResolverFromState } from '../plugins/ws-decorations.js';
 import type { WsResolver } from '../ws-resolve.js';
+
+interface SavedFocus {
+  mode: 'raw' | 'cell';
+  selStart?: number;
+  selEnd?: number;
+  kind?: CellEntry['kind'];
+  wordIdx?: number;
+  morphIdx?: number;
+  freeIdx?: number;
+  caretOffset?: number;
+}
+
+function getCaretOffsetIn(el: HTMLElement, doc: Document): number {
+  const sel = doc.getSelection();
+  if (!sel || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) {
+    return (el.textContent ?? '').length;
+  }
+  const range = doc.createRange();
+  range.selectNodeContents(el);
+  range.setEnd(sel.anchorNode!, sel.anchorOffset);
+  return range.toString().length;
+}
+
+function setCaretOffsetIn(el: HTMLElement, offset: number, doc: Document): void {
+  const textLen = (el.textContent ?? '').length;
+  const targetOffset = Math.max(0, Math.min(textLen, offset));
+  const sel = doc.getSelection();
+  if (!sel) return;
+  const range = doc.createRange();
+  const walker = doc.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */);
+  let remaining = targetOffset;
+  let placed = false;
+  let textNode = walker.nextNode() as Text | null;
+  while (textNode) {
+    const len = textNode.data.length;
+    if (remaining <= len) {
+      range.setStart(textNode, remaining);
+      range.collapse(true);
+      placed = true;
+      break;
+    }
+    remaining -= len;
+    textNode = walker.nextNode() as Text | null;
+  }
+  if (!placed) {
+    range.selectNodeContents(el);
+    range.collapse(false);
+  }
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
 
 interface CellEntry {
   el: HTMLElement;
@@ -45,6 +96,7 @@ export class GlossNodeView implements NodeView {
   private model: GlossModel | null = null;
   private rawTextarea: HTMLTextAreaElement | null = null;
   private cells: CellEntry[] = [];
+  private unsubscribeEditable?: () => void;
 
   constructor(
     node: PmNode,
@@ -53,11 +105,17 @@ export class GlossNodeView implements NodeView {
     private readonly host: FwmdEditorHost,
     private readonly isEditable: () => boolean,
     decorations: readonly Decoration[],
+    subscribeEditable?: (cb: () => void) => () => void,
   ) {
     this.node = node;
     this.lastCommittedRaw = String(node.attrs.raw || '');
     this.lastEditable = isEditable();
     this.lastResolver = getWsResolverFromState(view.state);
+    this.unsubscribeEditable = subscribeEditable?.(() => {
+      if (this.isEditable() !== this.lastEditable) {
+        this.renderBody();
+      }
+    });
 
     const doc = view.dom.ownerDocument;
     this.dom = doc.createElement('div');
@@ -126,7 +184,7 @@ export class GlossNodeView implements NodeView {
     const ws = resolver.resolve(tag);
     el.setAttribute('lang', tag);
     if (ws.direction) el.setAttribute('dir', ws.direction);
-    if (ws.font) el.style.fontFamily = `'${ws.font}'`;
+    if (ws.font) el.style.fontFamily = `'${escapeCssFontName(ws.font)}'`;
     if (ws.fontSizeScale !== undefined && ws.fontSizeScale !== 1) {
       el.style.fontSize = `${ws.fontSizeScale}em`;
     }
@@ -145,8 +203,57 @@ export class GlossNodeView implements NodeView {
     this.view.dispatch(tr);
   }
 
+  private captureFocus(doc: Document): SavedFocus | null {
+    const activeEl = doc.activeElement;
+    if (!activeEl || !this.bodyEl.contains(activeEl)) return null;
+    if (this.rawTextarea && activeEl === this.rawTextarea) {
+      return {
+        mode: 'raw',
+        selStart: this.rawTextarea.selectionStart ?? 0,
+        selEnd: this.rawTextarea.selectionEnd ?? 0,
+      };
+    }
+    const entry = this.cells.find((c) => c.el === activeEl || c.el.contains(activeEl));
+    if (!entry) return null;
+    return {
+      mode: 'cell',
+      kind: entry.kind,
+      wordIdx: entry.wordIdx,
+      morphIdx: entry.morphIdx,
+      freeIdx: entry.freeIdx,
+      caretOffset: getCaretOffsetIn(entry.el, doc),
+    };
+  }
+
+  private restoreFocus(saved: SavedFocus | null, doc: Document): void {
+    if (!saved) return;
+    if (saved.mode === 'raw' && this.rawTextarea) {
+      this.rawTextarea.focus();
+      const len = this.rawTextarea.value.length;
+      const start = Math.max(0, Math.min(len, saved.selStart ?? len));
+      const end = Math.max(start, Math.min(len, saved.selEnd ?? start));
+      this.rawTextarea.setSelectionRange(start, end);
+      return;
+    }
+    if (saved.mode === 'cell' && this.cells.length > 0) {
+      const target =
+        this.cells.find(
+          (c) =>
+            c.kind === saved.kind &&
+            c.wordIdx === saved.wordIdx &&
+            c.morphIdx === saved.morphIdx &&
+            c.freeIdx === saved.freeIdx,
+        ) ??
+        this.cells.find((c) => c.kind === saved.kind && c.wordIdx === saved.wordIdx) ??
+        this.cells[0];
+      target.el.focus();
+      setCaretOffsetIn(target.el, saved.caretOffset ?? (target.el.textContent ?? '').length, doc);
+    }
+  }
+
   private renderBody(): void {
     const doc = this.view.dom.ownerDocument;
+    const savedFocus = this.captureFocus(doc);
     const editable = this.isEditable();
     this.lastEditable = editable;
     this.cells = [];
@@ -163,6 +270,7 @@ export class GlossNodeView implements NodeView {
       this.model = null;
       this.dom.classList.toggle('is-invalid', !parsed.ok);
       this.dom.classList.toggle('is-raw', true);
+      this.dom.classList.remove('is-rtl');
 
       if (!parsed.ok) {
         const note = doc.createElement('div');
@@ -185,6 +293,7 @@ export class GlossNodeView implements NodeView {
       ta.addEventListener('blur', () => this.dom.classList.remove('is-focused'));
       this.rawTextarea = ta;
       this.bodyEl.appendChild(ta);
+      this.restoreFocus(savedFocus, doc);
       return;
     }
 
@@ -200,12 +309,15 @@ export class GlossNodeView implements NodeView {
     const txEffectiveTag = parsed.txInvalidTag
       ? null
       : parsed.txTag || this.lastResolver.defaults.vernacular || null;
+    let isRtl = false;
     if (txEffectiveTag) {
       const txWs = this.lastResolver.resolve(txEffectiveTag);
       if (txWs.direction === 'rtl') {
+        isRtl = true;
         line.setAttribute('dir', 'rtl');
       }
     }
+    this.dom.classList.toggle('is-rtl', isRtl);
 
     // Left tier-label gutter
     const labels = doc.createElement('div');
@@ -382,6 +494,7 @@ export class GlossNodeView implements NodeView {
     }
 
     this.bodyEl.appendChild(wrap);
+    this.restoreFocus(savedFocus, doc);
   }
 
   private createPickerButton(
@@ -668,5 +781,10 @@ export class GlossNodeView implements NodeView {
 
   deselectNode(): void {
     this.dom.classList.remove('ProseMirror-selectednode');
+  }
+
+  destroy(): void {
+    this.unsubscribeEditable?.();
+    this.unsubscribeEditable = undefined;
   }
 }

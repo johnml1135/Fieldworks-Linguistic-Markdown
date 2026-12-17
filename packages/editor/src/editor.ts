@@ -12,6 +12,7 @@ import {
   TextSelection,
   type Transaction,
 } from 'prosemirror-state';
+import type { Node as PmNode } from 'prosemirror-model';
 import { goToNextCell, tableEditing } from 'prosemirror-tables';
 import { EditorView } from 'prosemirror-view';
 import { exitWritingSystem, insertGlossExample, toggleWritingSystem } from './commands.js';
@@ -37,9 +38,7 @@ import {
 import { fwmdSchema } from './schema.js';
 import { serializeFwmd, type SerializePrev, type TextChange } from './serialize.js';
 
-const EXTERNAL_SYNC_META = 'fwmd-external-sync';
 const APPLY_EDITS_META = 'fwmd-apply-edits';
-const EDITABLE_CHANGED_META = 'fwmd-editable-changed';
 
 function buildFwmdInputRules() {
   return inputRules({
@@ -99,6 +98,49 @@ function applyTextChanges(src: string, changes: readonly TextChange[]): string {
   return out;
 }
 
+export interface EditorStateOptions {
+  hostWs?: Record<string, WritingSystemOverride>;
+  onActiveWritingSystemChange?: (info: ActiveSpanInfo | null) => void;
+  getSourceMap?: () => import('./source-map.js').SourceMap | null;
+  isEditable?: () => boolean;
+  getHover?: FwmdEditorHost['getHover'];
+  getCodeActions?: FwmdEditorHost['getCodeActions'];
+  applyEdits?: (edits: TextChange[]) => void;
+}
+
+export function createFwmdEditorState(
+  docNode: PmNode,
+  options: EditorStateOptions = {},
+): EditorState {
+  const plugins = [
+    history(),
+    buildFwmdInputRules(),
+    buildFwmdKeymap(),
+    keymap(baseKeymap),
+    dropCursor(),
+    gapCursor(),
+    tableEditing(),
+    wsDecorationsPlugin({
+      initialHostWs: options.hostWs,
+      onActiveWritingSystemChange: options.onActiveWritingSystemChange,
+    }),
+    exampleNumbersPlugin(),
+    diagnosticsPlugin({
+      getSourceMap: options.getSourceMap,
+      isEditable: options.isEditable,
+      getHover: options.getHover,
+      getCodeActions: options.getCodeActions,
+      applyEdits: options.applyEdits,
+    }),
+  ];
+
+  return EditorState.create({
+    schema: fwmdSchema,
+    doc: docNode,
+    plugins,
+  });
+}
+
 export function createFwmdEditor(
   container: HTMLElement,
   initialText: string,
@@ -114,6 +156,14 @@ export function createFwmdEditor(
   let prevSerialize: SerializePrev | null = null;
   let view: EditorView | null = null;
   let errorBannerEl: HTMLElement | null = null;
+  const editableListeners = new Set<() => void>();
+
+  const subscribeEditable = (cb: () => void): (() => void) => {
+    editableListeners.add(cb);
+    return () => {
+      editableListeners.delete(cb);
+    };
+  };
 
   const clearErrorBanner = () => {
     if (errorBannerEl) {
@@ -136,6 +186,19 @@ export function createFwmdEditor(
     errorBannerEl = banner;
   };
 
+  const reportError = (parsed: { reason: string; message: string; line?: number }) => {
+    if (host.onError) {
+      clearErrorBanner();
+      host.onError({
+        reason: parsed.reason,
+        message: parsed.message,
+        line: parsed.line,
+      });
+    } else {
+      showErrorBanner(parsed.message);
+    }
+  };
+
   const destroyView = () => {
     if (view) {
       view.destroy();
@@ -143,37 +206,23 @@ export function createFwmdEditor(
     }
   };
 
+  const createEditorState = (docNode: PmNode): EditorState =>
+    createFwmdEditorState(docNode, {
+      hostWs,
+      onActiveWritingSystemChange: host.onActiveWritingSystemChange,
+      getSourceMap: () => prevSerialize?.sourceMap ?? null,
+      isEditable: () => isEditable,
+      getHover: host.getHover,
+      getCodeActions: host.getCodeActions,
+      applyEdits: (edits) => editor.applyEdits(edits),
+    });
+
   const mountView = (parsed: ParsedDoc) => {
     clearErrorBanner();
     destroyView();
     prevSerialize = parsed;
 
-    const plugins = [
-      history(),
-      buildFwmdInputRules(),
-      buildFwmdKeymap(),
-      keymap(baseKeymap),
-      dropCursor(),
-      gapCursor(),
-      tableEditing(),
-      wsDecorationsPlugin({
-        initialHostWs: hostWs,
-        onActiveWritingSystemChange: host.onActiveWritingSystemChange,
-      }),
-      exampleNumbersPlugin(),
-      diagnosticsPlugin({
-        getSourceMap: () => prevSerialize?.sourceMap ?? null,
-        getHover: host.getHover,
-        getCodeActions: host.getCodeActions,
-        applyEdits: (edits) => editor.applyEdits(edits),
-      }),
-    ];
-
-    const state = EditorState.create({
-      schema: fwmdSchema,
-      doc: parsed.doc,
-      plugins,
-    });
+    const state = createEditorState(parsed.doc);
 
     view = new EditorView(container, {
       state,
@@ -184,11 +233,26 @@ export function createFwmdEditor(
       },
       nodeViews: {
         gloss_block: (node, editorView, getPos, decorations) =>
-          new GlossNodeView(node, editorView, getPos, host, () => isEditable, decorations),
+          new GlossNodeView(
+            node,
+            editorView,
+            getPos,
+            host,
+            () => isEditable,
+            decorations,
+            subscribeEditable,
+          ),
         front_matter: (node, editorView, getPos) =>
-          new FrontMatterNodeView(node, editorView, getPos, () => isEditable),
+          new FrontMatterNodeView(node, editorView, getPos, () => isEditable, subscribeEditable),
         code_block: (node, editorView, getPos) =>
-          new CustomBlockNodeView(node, editorView, getPos, host, () => isEditable),
+          new CustomBlockNodeView(
+            node,
+            editorView,
+            getPos,
+            host,
+            () => isEditable,
+            subscribeEditable,
+          ),
       },
       dispatchTransaction(tr: Transaction) {
         if (!view || destroyed) return;
@@ -199,7 +263,6 @@ export function createFwmdEditor(
           const applyEditsData = tr.getMeta(APPLY_EDITS_META) as
             | { parsed: ParsedDoc; text: string; changes: TextChange[] }
             | undefined;
-          const isExternalSync = !!tr.getMeta(EXTERNAL_SYNC_META);
 
           if (applyEditsData) {
             prevSerialize = applyEditsData.parsed;
@@ -210,8 +273,6 @@ export function createFwmdEditor(
               changes: applyEditsData.changes,
               version,
             });
-          } else if (isExternalSync) {
-            version++;
           } else {
             const serialized = serializeFwmd(nextState.doc, prevSerialize);
             prevSerialize = serialized;
@@ -230,12 +291,7 @@ export function createFwmdEditor(
 
   const initialParsed = parseFwmd(initialText);
   if (!initialParsed.ok) {
-    host.onError?.({
-      reason: initialParsed.reason,
-      message: initialParsed.message,
-      line: initialParsed.line,
-    });
-    showErrorBanner(initialParsed.message);
+    reportError(initialParsed);
   } else {
     mountView(initialParsed);
   }
@@ -252,12 +308,7 @@ export function createFwmdEditor(
       if (!parsed.ok) {
         destroyView();
         prevSerialize = null;
-        host.onError?.({
-          reason: parsed.reason,
-          message: parsed.message,
-          line: parsed.line,
-        });
-        showErrorBanner(parsed.message);
+        reportError(parsed);
         return;
       }
 
@@ -268,11 +319,8 @@ export function createFwmdEditor(
       }
 
       prevSerialize = parsed;
-      const tr = view.state.tr
-        .replaceWith(0, view.state.doc.content.size, parsed.doc.content)
-        .setMeta('addToHistory', false)
-        .setMeta(EXTERNAL_SYNC_META, true);
-      view.dispatch(tr);
+      version++;
+      view.updateState(createEditorState(parsed.doc));
     },
 
     setEditable(editable: boolean): void {
@@ -280,7 +328,9 @@ export function createFwmdEditor(
       isEditable = editable;
       if (view) {
         view.setProps({ editable: () => isEditable });
-        view.dispatch(view.state.tr.setMeta(EDITABLE_CHANGED_META, true));
+      }
+      for (const cb of editableListeners) {
+        cb();
       }
     },
 
@@ -328,7 +378,7 @@ export function createFwmdEditor(
     },
 
     applyEdits(edits: TextChange[]): void {
-      if (destroyed || edits.length === 0) return;
+      if (destroyed || !isEditable || edits.length === 0) return;
       const nextText = applyTextChanges(currentText, edits);
       if (nextText === currentText) return;
       const parsed = parseFwmd(nextText);
@@ -388,6 +438,7 @@ export function createFwmdEditor(
     destroy(): void {
       if (destroyed) return;
       destroyed = true;
+      editableListeners.clear();
       destroyView();
       clearErrorBanner();
     },

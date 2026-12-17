@@ -13,16 +13,23 @@ export class FrontMatterNodeView implements NodeView {
   private expanded = false;
   private lastCommittedRaw: string;
   private lastEditable: boolean;
+  private unsubscribeEditable?: () => void;
 
   constructor(
     node: PmNode,
     private readonly view: EditorView,
     private readonly getPos: () => number | undefined,
     private readonly isEditable: () => boolean,
+    subscribeEditable?: (cb: () => void) => () => void,
   ) {
     this.node = node;
     this.lastCommittedRaw = String(node.attrs.raw || '');
     this.lastEditable = isEditable();
+    this.unsubscribeEditable = subscribeEditable?.(() => {
+      if (this.isEditable() !== this.lastEditable) {
+        this.syncExpanded();
+      }
+    });
 
     const doc = view.dom.ownerDocument;
     this.dom = doc.createElement('div');
@@ -132,5 +139,10 @@ export class FrontMatterNodeView implements NodeView {
 
   ignoreMutation(): boolean {
     return true;
+  }
+
+  destroy(): void {
+    this.unsubscribeEditable?.();
+    this.unsubscribeEditable = undefined;
   }
 }

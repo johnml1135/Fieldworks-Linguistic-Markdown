@@ -134,6 +134,7 @@ export function triggerQuickFixOnView(view: EditorView): boolean {
 
 export interface DiagnosticsPluginOptions {
   getSourceMap?: () => SourceMap | null;
+  isEditable?: () => boolean;
   getHover?: (mdOffset: number) => Promise<EditorHover | null> | EditorHover | null;
   getCodeActions?: (
     mdFrom: number,
@@ -190,6 +191,7 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
       },
       handleKeyDown(view, event) {
         if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key === '.') {
+          if (options.isEditable && !options.isEditable()) return false;
           return triggerQuickFixOnView(view);
         }
         return false;
@@ -244,6 +246,7 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
       };
 
       const openQuickFix = async (pmFrom: number, pmTo: number, coords?: { x: number; y: number }) => {
+        if (options.isEditable && !options.isEditable()) return;
         if (!options.getCodeActions || !options.getSourceMap) return;
         const sm = options.getSourceMap();
         if (!sm) return;
@@ -348,7 +351,7 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
             tip.appendChild(hoverEl);
           }
 
-          if (diags.length > 0 && options.getCodeActions) {
+          if (diags.length > 0 && options.getCodeActions && (!options.isEditable || options.isEditable())) {
             const fixBtn = doc.createElement('button');
             fixBtn.type = 'button';
             fixBtn.className = 'fwmd-tooltip-action';
