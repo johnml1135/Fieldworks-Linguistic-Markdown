@@ -7,6 +7,8 @@ import {
   Selection,
 } from 'prosemirror-state';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
+import { highlightFwmd } from '../highlight.js';
+import { createHighlightedTextarea } from '../highlighted-textarea.js';
 import type { EditorMode } from '../host.js';
 import { parseFwmd } from '../parse.js';
 import { serializeBlock, type SerializePrev } from '../serialize.js';
@@ -160,32 +162,15 @@ export function currentSourcePlugin(
             header.appendChild(label);
             header.appendChild(hint);
 
-            const textarea = doc.createElement('textarea');
-            textarea.className = 'fwmd-current-source-input';
-            textarea.spellcheck = false;
-            textarea.readOnly = !options.isEditable();
-            textarea.value = initialRaw;
-            textarea.rows = Math.max(2, initialRaw.split('\n').length);
-
             const errorEl = doc.createElement('div');
             errorEl.className = 'fwmd-current-source-error';
             errorEl.hidden = true;
-
-            const autoSize = () => {
-              textarea.rows = Math.max(2, textarea.value.split('\n').length);
-              if (textarea.style) {
-                textarea.style.height = 'auto';
-                if (textarea.scrollHeight > 0) {
-                  textarea.style.height = `${textarea.scrollHeight}px`;
-                }
-              }
-            };
 
             let committed = false;
 
             const commit = (): boolean => {
               if (committed) return true;
-              const nextRaw = textarea.value;
+              const nextRaw = hlHandle.getValue();
               if (nextRaw === initialRaw) {
                 committed = true;
                 errorEl.hidden = true;
@@ -197,7 +182,7 @@ export function currentSourcePlugin(
               if (!parsed.ok) {
                 errorEl.textContent = parsed.message;
                 errorEl.hidden = false;
-                textarea.focus();
+                hlHandle.textarea.focus();
                 return false;
               }
 
@@ -205,7 +190,7 @@ export function currentSourcePlugin(
               if (blocks.length === 0) {
                 errorEl.textContent = 'Block must contain valid Markdown content.';
                 errorEl.hidden = false;
-                textarea.focus();
+                hlHandle.textarea.focus();
                 return false;
               }
 
@@ -228,42 +213,49 @@ export function currentSourcePlugin(
               return true;
             };
 
-            textarea.addEventListener('input', () => {
-              committed = false;
-              errorEl.hidden = true;
-              autoSize();
-            });
-
-            textarea.addEventListener('blur', () => {
-              commit();
-            });
-
-            textarea.addEventListener('keydown', (e) => {
-              if (e.key === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-                if (commit()) {
-                  view.focus();
+            const hlHandle = createHighlightedTextarea({
+              doc,
+              className: 'fwmd-current-source-input',
+              readOnly: !options.isEditable(),
+              autoResize: true,
+              minRows: 2,
+              highlight: highlightFwmd,
+              onInput() {
+                committed = false;
+                errorEl.hidden = true;
+              },
+              onBlur() {
+                commit();
+              },
+              onKeyDown(e) {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (commit()) {
+                    view.focus();
+                  }
+                } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (commit()) {
+                    view.focus();
+                  }
                 }
-              } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-                e.preventDefault();
-                e.stopPropagation();
-                if (commit()) {
-                  view.focus();
-                }
-              }
+              },
             });
+            hlHandle.setValue(initialRaw);
 
             card.appendChild(header);
-            card.appendChild(textarea);
+            card.appendChild(hlHandle.wrapper);
             card.appendChild(errorEl);
 
             const ctrl: ActiveWidgetController = {
               commit,
               setEditable(editable) {
-                textarea.readOnly = !editable;
+                hlHandle.setReadOnly(!editable);
               },
               destroy() {
+                hlHandle.destroy();
                 if (activeWidgets.get(view) === ctrl) {
                   activeWidgets.delete(view);
                 }
@@ -271,7 +263,7 @@ export function currentSourcePlugin(
             };
             activeWidgets.set(view, ctrl);
 
-            setTimeout(() => autoSize(), 0);
+            setTimeout(() => hlHandle.autoSize(), 0);
             return card;
           },
           {

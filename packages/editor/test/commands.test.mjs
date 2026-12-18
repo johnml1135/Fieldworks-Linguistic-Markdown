@@ -46,6 +46,7 @@ import {
   toggleItalic,
   toggleOrderedList,
   toggleStrike,
+  wsDecorationsPluginKey,
 } from '@fwmd/editor';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -457,4 +458,92 @@ test('current-source plugin: getActiveTopLevelBlock skips front_matter and track
 test('formatShortcut formats Mod safely without navigator in headless Node', () => {
   assert.equal(formatShortcut('Mod+B'), 'Ctrl+B');
   assert.equal(formatShortcut('Mod+Shift+G'), 'Ctrl+Shift+G');
+});
+
+test('fenced_div decorations emit semantic Option B classes and data-fwmd-label', () => {
+  const src = [
+    '---',
+    'fwmd: 1',
+    'vernacular: ta',
+    'writing-systems:',
+    '  ta: {name: Tamil, direction: ltr}',
+    '  ar: {name: Arabic, direction: rtl}',
+    '---',
+    '',
+    '::: {lang=ta}',
+    '',
+    'Tamil section.',
+    '',
+    ':::',
+    '',
+    '::: {lang=ar dir=rtl}',
+    '',
+    'Arabic section.',
+    '',
+    ':::',
+    '',
+    '::: {field=title}',
+    '',
+    'Entry Title',
+    '',
+    ':::',
+    '',
+    '::: {field=description}',
+    '',
+    ':::',
+    '',
+    '::: {.example #ex-grp}',
+    '',
+    '```{.gloss}',
+    '\\tx-ta  word',
+    '```',
+    '',
+    ':::',
+  ].join('\n');
+
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  const state = createFwmdEditorState(parsed.doc);
+  const decos = wsDecorationsPluginKey.getState(state).decorations;
+
+  const divAttrs = [];
+  state.doc.descendants((node, pos) => {
+    if (node.type.name === 'fenced_div') {
+      const matched = decos
+        .find(pos, pos + node.nodeSize)
+        .filter((d) => d.from === pos && d.to === pos + node.nodeSize);
+      assert.equal(matched.length, 1);
+      divAttrs.push(matched[0].type.attrs);
+    }
+  });
+
+  assert.equal(divAttrs.length, 5);
+
+  // Tamil lang div
+  assert.ok(divAttrs[0].class.includes('fwmd-div-lang'));
+  assert.equal(divAttrs[0].class.includes('is-rtl'), false);
+  assert.equal(divAttrs[0]['data-fwmd-label'], 'TAMIL · TA');
+
+  // Arabic RTL div
+  assert.ok(divAttrs[1].class.includes('fwmd-div-lang'));
+  assert.ok(divAttrs[1].class.includes('is-rtl'));
+  assert.equal(divAttrs[1]['data-fwmd-label'], 'ARABIC · AR · RTL');
+
+  // field=title
+  assert.ok(divAttrs[2].class.includes('fwmd-div-field'));
+  assert.ok(divAttrs[2].class.includes('fwmd-div-field-title'));
+  assert.equal(divAttrs[2].class.includes('fwmd-div-empty'), false);
+  assert.equal(divAttrs[2]['data-fwmd-label'], 'title');
+
+  // empty field=description
+  assert.ok(divAttrs[3].class.includes('fwmd-div-field'));
+  assert.ok(divAttrs[3].class.includes('fwmd-div-empty'));
+  assert.equal(divAttrs[3]['data-fwmd-label'], 'description');
+  assert.equal(divAttrs[3]['data-fwmd-placeholder'], 'Add a description…');
+
+  // .example group has no label
+  assert.ok(divAttrs[4].class.includes('fwmd-div-example'));
+  assert.equal(divAttrs[4]['data-fwmd-label'], undefined);
 });

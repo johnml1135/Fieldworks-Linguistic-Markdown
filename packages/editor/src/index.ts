@@ -1,6 +1,16 @@
 export * from './core.js';
 export { createFwmdEditor, createFwmdEditorState, type EditorStateOptions } from './editor.js';
 export {
+  highlightFwmd,
+  highlightGlossBody,
+  highlightYaml,
+} from './highlight.js';
+export {
+  createHighlightedTextarea,
+  type HighlightedTextareaHandle,
+  type HighlightedTextareaOptions,
+} from './highlighted-textarea.js';
+export {
   isValidBcp47Tag,
   morphsOfToken,
   parseGlossTiers,

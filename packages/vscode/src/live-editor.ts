@@ -210,6 +210,7 @@ class LiveSession {
           diagnostics: mapDiagnostics(this.document),
           diagnosticsVersion: 0,
           customBlockLanguages: this.deps.customBlockRegistry.languages(),
+          nativeSource: true,
         });
         this.deps.onVisibilityUpdate();
         break;
@@ -296,6 +297,7 @@ class LiveSession {
       }
 
       case 'openAsText': {
+        await this.flush(true);
         this.deps.onOpenAsText(this.document.uri);
         break;
       }

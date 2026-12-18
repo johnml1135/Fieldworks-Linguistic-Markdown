@@ -34,6 +34,8 @@ import {
   toggleWritingSystem,
 } from '../commands.js';
 import type { EditorMode, ToolbarMode, WritingSystemOverride } from '../host.js';
+import { highlightYaml } from '../highlight.js';
+import { createHighlightedTextarea } from '../highlighted-textarea.js';
 import { fwmdSchema } from '../schema.js';
 import { getMetaDefaults } from '../ws-resolve.js';
 import { type LinkPopoverHandle, openLinkPopover } from './link-popover.js';
@@ -677,12 +679,6 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       metaHeader.appendChild(metaBadge);
       metaHeader.appendChild(metaSummary);
 
-      const metaTextarea = doc.createElement('textarea');
-      metaTextarea.className = 'fwmd-meta-textarea';
-      metaTextarea.spellcheck = false;
-      metaTextarea.rows = 5;
-      metaTextarea.placeholder = '---\nfwmd: 1\nvernacular: \nanalysis: \n---';
-
       const syncMetaSummary = (raw: string) => {
         const parsedFm = raw ? parseFrontMatter(raw).frontMatter : null;
         const v =
@@ -699,28 +695,34 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         }
       };
 
-      metaTextarea.addEventListener('input', () => {
-        const val = metaTextarea.value;
-        metaTextarea.rows = Math.max(4, val.split('\n').length);
-        lastCommittedMetaRaw = val;
-        syncMetaSummary(val);
+      const metaHandle = createHighlightedTextarea({
+        doc,
+        className: 'fwmd-meta-textarea',
+        autoResize: true,
+        minRows: 4,
+        placeholder: '---\nfwmd: 1\nvernacular: \nanalysis: \n---',
+        highlight: highlightYaml,
+        onInput(val) {
+          lastCommittedMetaRaw = val;
+          syncMetaSummary(val);
 
-        const docNode = editorView.state.doc;
-        const hasFm = docNode.childCount > 0 && docNode.child(0).type.name === 'front_matter';
-        if (hasFm) {
-          const fmNode = docNode.child(0);
-          if (val === fmNode.attrs.raw) return;
-          editorView.dispatch(
-            editorView.state.tr.setNodeMarkup(0, undefined, { ...fmNode.attrs, raw: val }),
-          );
-        } else if (val.trim().length > 0) {
-          const fmNode = fwmdSchema.nodes.front_matter.create({ raw: val });
-          editorView.dispatch(editorView.state.tr.insert(0, fmNode));
-        }
+          const docNode = editorView.state.doc;
+          const hasFm = docNode.childCount > 0 && docNode.child(0).type.name === 'front_matter';
+          if (hasFm) {
+            const fmNode = docNode.child(0);
+            if (val === fmNode.attrs.raw) return;
+            editorView.dispatch(
+              editorView.state.tr.setNodeMarkup(0, undefined, { ...fmNode.attrs, raw: val }),
+            );
+          } else if (val.trim().length > 0) {
+            const fmNode = fwmdSchema.nodes.front_matter.create({ raw: val });
+            editorView.dispatch(editorView.state.tr.insert(0, fmNode));
+          }
+        },
       });
 
       metaDrawer.appendChild(metaHeader);
-      metaDrawer.appendChild(metaTextarea);
+      metaDrawer.appendChild(metaHandle.wrapper);
 
       // Desktop slots for responsive relocation (no duplicated button instances)
       const desktopHistorySlot = doc.createElement('span');
@@ -928,8 +930,10 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         const fmRaw = fmNode ? String(fmNode.attrs.raw || '') : '';
         if (fmRaw !== lastCommittedMetaRaw) {
           lastCommittedMetaRaw = fmRaw;
-          metaTextarea.value = fmRaw;
-          metaTextarea.rows = Math.max(4, (fmRaw || '\n\n\n').split('\n').length);
+          metaHandle.setValue(fmRaw);
+        }
+        if (!metaDrawer.hidden) {
+          metaHandle.autoSize();
         }
         syncMetaSummary(fmRaw);
 
@@ -1068,6 +1072,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
           closeDropdown();
           linkPopover?.destroy();
           menuSearch?.destroy();
+          metaHandle.destroy();
           doc.removeEventListener('mousedown', onDocMouseDown);
           doc.removeEventListener('keydown', onDocKeyDown);
           toolbarEl.remove();

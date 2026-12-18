@@ -1,12 +1,18 @@
 import { parseFrontMatter } from 'markdown-it-fwmd/ws';
 import type { Node as PmNode } from 'prosemirror-model';
 import type { EditorView, NodeView } from 'prosemirror-view';
+import { highlightYaml } from '../highlight.js';
+import {
+  createHighlightedTextarea,
+  type HighlightedTextareaHandle,
+} from '../highlighted-textarea.js';
 
 export class FrontMatterNodeView implements NodeView {
   readonly dom: HTMLElement;
   private readonly summaryEl: HTMLSpanElement;
   private readonly toggleBtn: HTMLButtonElement;
   private readonly editorWrap: HTMLDivElement;
+  private readonly textareaHandle: HighlightedTextareaHandle;
   private readonly textarea: HTMLTextAreaElement;
 
   private node: PmNode;
@@ -62,29 +68,30 @@ export class FrontMatterNodeView implements NodeView {
     this.editorWrap.className = 'fwmd-fm-editor';
     this.editorWrap.hidden = true;
 
-    this.textarea = doc.createElement('textarea');
-    this.textarea.className = 'fwmd-fm-textarea';
-    this.textarea.spellcheck = false;
-    this.textarea.value = this.lastCommittedRaw;
-    this.textarea.readOnly = !this.lastEditable;
-    this.textarea.rows = Math.max(4, this.lastCommittedRaw.split('\n').length);
-
-    this.textarea.addEventListener('input', () => {
-      const val = this.textarea.value;
-      this.textarea.rows = Math.max(4, val.split('\n').length);
-      const pos = this.getPos();
-      if (pos === undefined || val === this.node.attrs.raw) return;
-      this.lastCommittedRaw = val;
-      this.renderSummary(val);
-      this.view.dispatch(
-        this.view.state.tr.setNodeMarkup(pos, undefined, {
-          ...this.node.attrs,
-          raw: val,
-        }),
-      );
+    this.textareaHandle = createHighlightedTextarea({
+      doc,
+      className: 'fwmd-fm-textarea',
+      readOnly: !this.lastEditable,
+      autoResize: true,
+      minRows: 4,
+      highlight: highlightYaml,
+      onInput: (val) => {
+        const pos = this.getPos();
+        if (pos === undefined || val === this.node.attrs.raw) return;
+        this.lastCommittedRaw = val;
+        this.renderSummary(val);
+        this.view.dispatch(
+          this.view.state.tr.setNodeMarkup(pos, undefined, {
+            ...this.node.attrs,
+            raw: val,
+          }),
+        );
+      },
     });
+    this.textareaHandle.setValue(this.lastCommittedRaw);
+    this.textarea = this.textareaHandle.textarea;
 
-    this.editorWrap.appendChild(this.textarea);
+    this.editorWrap.appendChild(this.textareaHandle.wrapper);
     this.dom.appendChild(strip);
     this.dom.appendChild(this.editorWrap);
 
@@ -115,8 +122,7 @@ export class FrontMatterNodeView implements NodeView {
     const nextRaw = String(node.attrs.raw || '');
     if (nextRaw !== this.lastCommittedRaw) {
       this.lastCommittedRaw = nextRaw;
-      this.textarea.value = nextRaw;
-      this.textarea.rows = Math.max(4, nextRaw.split('\n').length);
+      this.textareaHandle.setValue(nextRaw);
       this.renderSummary(nextRaw);
     }
     if (this.isEditable() !== this.lastEditable) {
@@ -142,6 +148,7 @@ export class FrontMatterNodeView implements NodeView {
   }
 
   destroy(): void {
+    this.textareaHandle.destroy();
     this.unsubscribeEditable?.();
     this.unsubscribeEditable = undefined;
   }

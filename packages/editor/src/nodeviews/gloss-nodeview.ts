@@ -6,6 +6,11 @@ import {
   parseGlossTiers,
   serializeGlossTiers,
 } from '../gloss-model.js';
+import { highlightGlossBody } from '../highlight.js';
+import {
+  createHighlightedTextarea,
+  type HighlightedTextareaHandle,
+} from '../highlighted-textarea.js';
 import type { FwmdEditorHost } from '../host.js';
 import { getExampleNumber } from '../plugins/example-numbers.js';
 import { escapeCssFontName, getWsResolverFromState } from '../plugins/ws-decorations.js';
@@ -94,6 +99,7 @@ export class GlossNodeView implements NodeView {
   private lastEditable: boolean;
   private lastResolver: WsResolver;
   private model: GlossModel | null = null;
+  private rawHandle: HighlightedTextareaHandle | null = null;
   private rawTextarea: HTMLTextAreaElement | null = null;
   private cells: CellEntry[] = [];
   private unsubscribeEditable?: () => void;
@@ -257,6 +263,8 @@ export class GlossNodeView implements NodeView {
     const editable = this.isEditable();
     this.lastEditable = editable;
     this.cells = [];
+    this.rawHandle?.destroy();
+    this.rawHandle = null;
     this.rawTextarea = null;
     this.bodyEl.textContent = '';
 
@@ -282,20 +290,21 @@ export class GlossNodeView implements NodeView {
         this.bodyEl.appendChild(note);
       }
 
-      const ta = doc.createElement('textarea');
-      ta.className = 'fwmd-gloss-raw';
-      ta.spellcheck = false;
-      ta.readOnly = !editable;
-      ta.value = raw;
-      ta.rows = Math.max(2, raw.split('\n').length);
-      ta.addEventListener('input', () => {
-        ta.rows = Math.max(2, ta.value.split('\n').length);
-        this.commitRaw(ta.value);
+      const handle = createHighlightedTextarea({
+        doc,
+        className: 'fwmd-gloss-raw',
+        readOnly: !editable,
+        autoResize: true,
+        minRows: 2,
+        highlight: highlightGlossBody,
+        onInput: (val) => this.commitRaw(val),
+        onFocus: () => this.dom.classList.add('is-focused'),
+        onBlur: () => this.dom.classList.remove('is-focused'),
       });
-      ta.addEventListener('focus', () => this.dom.classList.add('is-focused'));
-      ta.addEventListener('blur', () => this.dom.classList.remove('is-focused'));
-      this.rawTextarea = ta;
-      this.bodyEl.appendChild(ta);
+      handle.setValue(raw);
+      this.rawHandle = handle;
+      this.rawTextarea = handle.textarea;
+      this.bodyEl.appendChild(handle.wrapper);
       this.restoreFocus(savedFocus, doc);
       return;
     }
@@ -762,8 +771,8 @@ export class GlossNodeView implements NodeView {
 
     if (nextRaw !== this.lastCommittedRaw || editableChanged || resolverChanged) {
       this.lastCommittedRaw = nextRaw;
-      if (this.rawTextarea && !editableChanged && nextRaw !== this.rawTextarea.value) {
-        this.rawTextarea.value = nextRaw;
+      if (this.rawHandle && !editableChanged && nextRaw !== this.rawHandle.getValue()) {
+        this.rawHandle.setValue(nextRaw);
       } else {
         this.renderBody();
       }
@@ -799,6 +808,9 @@ export class GlossNodeView implements NodeView {
   }
 
   destroy(): void {
+    this.rawHandle?.destroy();
+    this.rawHandle = null;
+    this.rawTextarea = null;
     this.unsubscribeEditable?.();
     this.unsubscribeEditable = undefined;
   }

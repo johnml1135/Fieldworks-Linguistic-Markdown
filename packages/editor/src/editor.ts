@@ -47,6 +47,11 @@ import type {
 import { CustomBlockNodeView } from './nodeviews/custom-block-nodeview.js';
 import { FrontMatterNodeView } from './nodeviews/front-matter-nodeview.js';
 import { GlossNodeView } from './nodeviews/gloss-nodeview.js';
+import { highlightFwmd } from './highlight.js';
+import {
+  createHighlightedTextarea,
+  type HighlightedTextareaHandle,
+} from './highlighted-textarea.js';
 import { parseFwmd, type ParsedDoc } from './parse.js';
 import { bubbleMenuPlugin } from './plugins/bubble-menu.js';
 import {
@@ -324,7 +329,7 @@ export function createFwmdEditor(
   let prevSerialize: SerializePrev | null = null;
   let view: EditorView | null = null;
   let wrapperEl: HTMLElement | null = null;
-  let fullSourceEl: HTMLTextAreaElement | null = null;
+  let fullSourceHandle: HighlightedTextareaHandle | null = null;
   let fullSourceTimer: ReturnType<typeof setTimeout> | null = null;
   let fullSourceDirty = false;
   let errorBannerEl: HTMLElement | null = null;
@@ -341,6 +346,7 @@ export function createFwmdEditor(
     if (!wrapperEl) return;
     const hasToolbar = (host.toolbar ?? 'full') !== 'none' && isEditable;
     wrapperEl.classList.toggle('fwmd-has-toolbar', hasToolbar);
+    wrapperEl.classList.toggle('fwmd-readonly', !isEditable);
     wrapperEl.setAttribute('data-fwmd-mode', mode);
   };
 
@@ -353,8 +359,8 @@ export function createFwmdEditor(
 
   const flushFullSourceChange = () => {
     clearFullSourceTimer();
-    if (!fullSourceEl) return;
-    const nextText = fullSourceEl.value;
+    if (!fullSourceHandle) return;
+    const nextText = fullSourceHandle.getValue();
     currentText = nextText;
     if (nextText !== lastEmittedText) {
       const changes = computeMinimalChanges(lastEmittedText, nextText);
@@ -400,9 +406,9 @@ export function createFwmdEditor(
 
   const destroyView = () => {
     clearFullSourceTimer();
-    if (fullSourceEl) {
-      fullSourceEl.remove();
-      fullSourceEl = null;
+    if (fullSourceHandle) {
+      fullSourceHandle.destroy();
+      fullSourceHandle = null;
     }
     fullSourceDirty = false;
     if (view) {
@@ -438,37 +444,42 @@ export function createFwmdEditor(
     if (!view || !wrapperEl) return;
     if (mode === 'source') {
       view.dom.style.display = 'none';
-      if (!fullSourceEl) {
-        const ta = doc.createElement('textarea');
-        ta.className = 'fwmd-full-source';
-        ta.spellcheck = false;
-        ta.value = currentText;
-        ta.readOnly = !isEditable;
-        ta.addEventListener('input', () => {
-          fullSourceDirty = true;
-          currentText = ta.value;
-          clearFullSourceTimer();
-          fullSourceTimer = setTimeout(() => {
-            flushFullSourceChange();
-          }, 150);
+      if (!fullSourceHandle) {
+        const handle = createHighlightedTextarea({
+          doc,
+          wrapperClassName: 'fwmd-full-source-wrap',
+          className: 'fwmd-full-source',
+          readOnly: !isEditable,
+          autoResize: false,
+          highlight: highlightFwmd,
+          onInput(val) {
+            fullSourceDirty = true;
+            currentText = val;
+            clearFullSourceTimer();
+            fullSourceTimer = setTimeout(() => {
+              flushFullSourceChange();
+            }, 150);
+          },
         });
-        wrapperEl.appendChild(ta);
-        fullSourceEl = ta;
-        ta.focus();
-        ta.setSelectionRange(0, 0);
-        ta.scrollTop = 0;
+        handle.setValue(currentText);
+        wrapperEl.appendChild(handle.wrapper);
+        fullSourceHandle = handle;
+        handle.textarea.focus();
+        handle.textarea.setSelectionRange(0, 0);
+        handle.textarea.scrollTop = 0;
+        handle.syncScroll();
       } else {
-        fullSourceEl.readOnly = !isEditable;
+        fullSourceHandle.setReadOnly(!isEditable);
       }
       return;
     }
 
     clearFullSourceTimer();
-    if (fullSourceEl) {
-      const nextText = fullSourceEl.value;
+    if (fullSourceHandle) {
+      const nextText = fullSourceHandle.getValue();
       const wasDirty = fullSourceDirty;
-      fullSourceEl.remove();
-      fullSourceEl = null;
+      fullSourceHandle.destroy();
+      fullSourceHandle = null;
       fullSourceDirty = false;
       view.dom.style.display = '';
 
@@ -617,8 +628,8 @@ export function createFwmdEditor(
 
       prevSerialize = parsed;
       version++;
-      if (mode === 'source' && fullSourceEl) {
-        fullSourceEl.value = text;
+      if (mode === 'source' && fullSourceHandle) {
+        fullSourceHandle.setValue(text);
       } else {
         view.updateState(createEditorState(parsed.doc));
       }
@@ -628,8 +639,8 @@ export function createFwmdEditor(
       if (destroyed || isEditable === editable) return;
       isEditable = editable;
       syncWrapperClasses();
-      if (fullSourceEl) {
-        fullSourceEl.readOnly = !isEditable;
+      if (fullSourceHandle) {
+        fullSourceHandle.setReadOnly(!isEditable);
       }
       if (view) {
         view.setProps({ editable: () => isEditable });
@@ -645,6 +656,13 @@ export function createFwmdEditor(
 
     setMode(nextMode: EditorMode): void {
       if (destroyed || mode === nextMode) return;
+      if (nextMode === 'source' && host.onRequestNativeSource) {
+        if (mode === 'current' && view && !commitCurrentSourceOnView(view)) {
+          return;
+        }
+        host.onRequestNativeSource();
+        return;
+      }
       if (mode === 'current' && view && !commitCurrentSourceOnView(view)) {
         return;
       }
@@ -743,12 +761,12 @@ export function createFwmdEditor(
         return;
       }
 
-      if (mode === 'source' && fullSourceEl) {
+      if (mode === 'source' && fullSourceHandle) {
         fullSourceDirty = false;
         clearFullSourceTimer();
         currentText = nextText;
         lastEmittedText = nextText;
-        fullSourceEl.value = nextText;
+        fullSourceHandle.setValue(nextText);
         prevSerialize = parsed;
         version++;
         host.onChange?.({ text: nextText, changes: edits, version });
@@ -788,8 +806,8 @@ export function createFwmdEditor(
     },
 
     focus(): void {
-      if (mode === 'source' && fullSourceEl) {
-        fullSourceEl.focus();
+      if (mode === 'source' && fullSourceHandle) {
+        fullSourceHandle.textarea.focus();
       } else {
         view?.focus();
       }

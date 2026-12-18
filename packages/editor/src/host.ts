@@ -116,6 +116,7 @@ export interface FwmdEditorHost {
   renderCustomBlock?: CustomBlockRenderer;
   onError?(error: { reason: string; message: string; line?: number }): void;
   onReady?(editor: FwmdEditor): void;
+  onRequestNativeSource?(): void;
 }
 
 export interface FwmdEditor {

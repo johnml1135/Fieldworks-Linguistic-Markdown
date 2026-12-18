@@ -45,6 +45,7 @@ let customBlockLanguages = new Set<string>();
 let lastWritingSystems: Record<string, WritingSystemOverride> = {};
 let lastEditable = true;
 let lastDiagnostics: EditorDiagnostic[] = [];
+let lastNativeSource = false;
 let localEditorVersion = 0;
 let nextRequestId = 1;
 
@@ -226,6 +227,7 @@ function mountEditor(msg: Extract<HostToWebview, { type: 'init' }>): void {
   lastWritingSystems = msg.writingSystems;
   lastEditable = msg.editable;
   lastDiagnostics = msg.diagnostics;
+  lastNativeSource = !!msg.nativeSource;
   customBlockLanguages = new Set(
     (msg.customBlockLanguages ?? []).map((lang) => lang.trim().toLowerCase()).filter(Boolean),
   );
@@ -234,6 +236,9 @@ function mountEditor(msg: Extract<HostToWebview, { type: 'init' }>): void {
   editor = createFwmdEditor(editorSlot, msg.text, {
     writingSystems: msg.writingSystems,
     editable: msg.editable,
+    onRequestNativeSource: lastNativeSource
+      ? () => vscode.postMessage({ type: 'openAsText' })
+      : undefined,
     onChange(event) {
       hasActiveError = false;
       localEditorVersion = event.version;
@@ -377,6 +382,7 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
           diagnostics: lastDiagnostics,
           diagnosticsVersion: 0,
           customBlockLanguages: [...customBlockLanguages],
+          nativeSource: lastNativeSource,
         });
         vscode.postMessage({ type: 'versionSync', version: 0 });
       }

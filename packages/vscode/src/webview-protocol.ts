@@ -29,6 +29,7 @@ export type HostToWebview =
       diagnostics: EditorDiagnostic[];
       diagnosticsVersion: number;
       customBlockLanguages?: string[];
+      nativeSource?: boolean;
     }
   | { type: 'setText'; text: string; editable?: boolean }
   | { type: 'setEditable'; editable: boolean }

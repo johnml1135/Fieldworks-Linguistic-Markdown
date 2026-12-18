@@ -83,9 +83,13 @@ const SAMPLE_DOC = [
   '| nda- | First person singular | 1SG | [ndapalita]{.v} |',
   '| pa- | Past tense prefix | PST | [ndapalita]{.v} |',
   '',
+  '::: {lang=ar dir=rtl}',
+  'تكتب هنا فقرة باللغة العربية',
+  ':::',
+  '',
 ].join('\n');
 
-function buildHarnessHtml({ editable = true } = {}) {
+function buildHarnessHtml({ editable = true, nativeSource = false } = {}) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -108,6 +112,7 @@ function buildHarnessHtml({ editable = true } = {}) {
             type: 'init',
             text: ${JSON.stringify(SAMPLE_DOC)},
             editable: ${editable},
+            nativeSource: ${nativeSource},
             writingSystems: { ar: { fontSizeScale: 1.2 } },
             diagnostics: [],
             diagnosticsVersion: 0,
@@ -262,6 +267,7 @@ let chromeProc;
 let browserWsUrl;
 let editUrl;
 let readonlyUrl;
+let nativeSourceUrl;
 
 before(async () => {
   if (skipReason) return;
@@ -270,10 +276,13 @@ before(async () => {
   mkdirSync(homeDir, { recursive: true });
   const editFile = join(tmpDir, 'edit.html');
   const roFile = join(tmpDir, 'readonly.html');
+  const nsFile = join(tmpDir, 'native-source.html');
   writeFileSync(editFile, buildHarnessHtml({ editable: true }));
   writeFileSync(roFile, buildHarnessHtml({ editable: false }));
+  writeFileSync(nsFile, buildHarnessHtml({ editable: true, nativeSource: true }));
   editUrl = pathToFileURL(editFile).href;
   readonlyUrl = pathToFileURL(roFile).href;
+  nativeSourceUrl = pathToFileURL(nsFile).href;
   const launched = await launchChrome(chromePath, homeDir);
   chromeProc = launched.proc;
   browserWsUrl = launched.browserWsUrl;
@@ -383,25 +392,65 @@ test('desktop (1120px): single toolbar row, modes, Aa drawer, Alt+/ menu search,
         b.click();
         await wait(80);
       };
+      const divEl = document.querySelector('.fwmd-div');
+      const divBorderStyle = divEl ? getComputedStyle(divEl).borderStyle : '';
+      const divLabel = divEl ? divEl.getAttribute('data-fwmd-label') : '';
+
       await clickMode('Current');
       const currentInput = document.querySelector('.fwmd-current-source-input');
       const currentVisible = isVisible(currentInput);
+      const currentSyntaxSpans = document.querySelectorAll('.fwmd-current-source-card .fwmd-code-highlight span').length;
 
       await clickMode('Source');
       const fullSrc = document.querySelector('.fwmd-full-source');
       const sourceVisible = isVisible(fullSrc);
       const sourceScrollTop = fullSrc?.scrollTop ?? -1;
+      const sourceSyntaxSpans = document.querySelectorAll('.fwmd-full-source-wrap .fwmd-code-highlight span').length;
       const pmHidden = !isVisible(document.querySelector('.fwmd-pm'));
 
       await clickMode('Rich');
       const pmBack = isVisible(document.querySelector('.fwmd-pm'));
-      return { currentVisible, sourceVisible, sourceScrollTop, pmHidden, pmBack };
+      return {
+        divBorderStyle,
+        divLabel,
+        currentVisible,
+        currentSyntaxSpans,
+        sourceVisible,
+        sourceScrollTop,
+        sourceSyntaxSpans,
+        pmHidden,
+        pmBack,
+      };
     `);
+    assert.equal(modes.divBorderStyle.includes('dashed'), false, 'fenced_div must not use dashed border');
+    assert.ok(modes.divLabel && modes.divLabel.includes('RTL'), `expected RTL language label on fenced_div, got ${modes.divLabel}`);
     assert.equal(modes.currentVisible, true, 'Current mode should render inline Markdown textarea');
+    assert.ok(modes.currentSyntaxSpans > 0, 'Current mode should render syntax-highlighted spans');
     assert.equal(modes.sourceVisible, true, 'Source mode should render full source textarea');
     assert.equal(modes.sourceScrollTop, 0, 'Source mode should start scrolled to top');
+    assert.ok(modes.sourceSyntaxSpans > 0, 'Source mode should render syntax-highlighted spans');
     assert.equal(modes.pmHidden, true, 'ProseMirror DOM should hide in Source mode');
     assert.equal(modes.pmBack, true, 'Rich mode should restore ProseMirror DOM');
+  } finally {
+    await close();
+  }
+});
+
+test('nativeSource mode: clicking Source emits openAsText and keeps Rich view intact', { skip: skipReason }, async () => {
+  const { page, close } = await openPage(browserWsUrl, nativeSourceUrl, 1120, 820);
+  try {
+    const res = await page.eval(`
+      ${HELPERS}
+      const btn = [...document.querySelectorAll('.fwmd-toolbar button')].find((b) => b.innerText?.trim() === 'Source');
+      btn.click();
+      await wait(50);
+      return {
+        sent: window.__sent.map((m) => m.type),
+        pmVisible: isVisible(document.querySelector('.fwmd-pm')),
+      };
+    `);
+    assert.equal(res.sent.includes('openAsText'), true, 'clicking Source with nativeSource should post openAsText');
+    assert.equal(res.pmVisible, true, 'nativeSource hook should keep ProseMirror visible while host opens native editor');
   } finally {
     await close();
   }

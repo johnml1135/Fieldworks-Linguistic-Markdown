@@ -59,6 +59,74 @@ function buildWsAttrs(
   return domAttrs;
 }
 
+function buildFencedDivAttrs(
+  node: PmNode,
+  resolver: WsResolver,
+): Record<string, string> | null {
+  const classes = (node.attrs.classes as readonly string[] | undefined) ?? [];
+  const extraAttrs = (node.attrs.extraAttrs as readonly [string, string][] | undefined) ?? [];
+  const lang = node.attrs.lang as string | null;
+  const via = node.attrs.via as 'v' | 'a' | null;
+  const dir = node.attrs.dir as string | null;
+
+  if (classes.includes('example')) {
+    return { class: 'fwmd-div-example' };
+  }
+
+  if (lang || via || dir) {
+    const { resolved, active, effectiveDir } = resolver.resolveElement({ lang, via, dir });
+    const clsList = ['fwmd-ws-div', 'fwmd-div-lang'];
+    if (effectiveDir === 'rtl') clsList.push('is-rtl');
+
+    const domAttrs: Record<string, string> = { class: clsList.join(' ') };
+    if (active?.lang) domAttrs.lang = active.lang;
+    if (effectiveDir) domAttrs.dir = effectiveDir;
+    domAttrs.style = buildStyleAttr(resolved?.font, resolved?.fontSizeScale);
+
+    const tagPart = active?.lang
+      ? active.lang.toUpperCase()
+      : via
+        ? `.${via.toUpperCase()}`
+        : '';
+    const namePart = active?.name ? active.name.toUpperCase() : '';
+    const dirPart = effectiveDir === 'rtl' ? 'RTL' : '';
+    const labelParts = [namePart, tagPart, dirPart].filter(Boolean);
+    if (labelParts.length > 0) {
+      domAttrs['data-fwmd-label'] = labelParts.join(' · ');
+    }
+    return domAttrs;
+  }
+
+  const fieldEntry = extraAttrs.find(([k]) => k === 'field');
+  if (fieldEntry) {
+    const fieldName = fieldEntry[1].trim();
+    const lowerField = fieldName.toLowerCase();
+    const isEmpty = node.textContent.trim() === '';
+    const clsList = ['fwmd-div-field'];
+    if (lowerField === 'title') clsList.push('fwmd-div-field-title');
+    if (isEmpty) clsList.push('fwmd-div-empty');
+
+    const domAttrs: Record<string, string> = {
+      class: clsList.join(' '),
+      'data-fwmd-label': fieldName || 'field',
+    };
+    if (isEmpty) {
+      domAttrs['data-fwmd-placeholder'] =
+        lowerField === 'description' ? 'Add a description…' : 'Empty';
+    }
+    return domAttrs;
+  }
+
+  const firstClass = classes.find((c) => c.length > 0);
+  const firstExtra = extraAttrs[0];
+  const genericLabel =
+    firstClass || (firstExtra ? `${firstExtra[0]}=${firstExtra[1]}` : 'section');
+  return {
+    class: 'fwmd-div-generic',
+    'data-fwmd-label': genericLabel,
+  };
+}
+
 function collectWsDecorations(
   doc: PmNode,
   from: number,
@@ -71,19 +139,9 @@ function collectWsDecorations(
       return false;
     }
     if (node.type.name === 'fenced_div') {
-      if (node.attrs.lang || node.attrs.via || node.attrs.dir) {
-        const attrs = buildWsAttrs(
-          {
-            lang: node.attrs.lang as string | null,
-            via: node.attrs.via as 'v' | 'a' | null,
-            dir: node.attrs.dir as string | null,
-          },
-          resolver,
-          'fwmd-ws-div',
-        );
-        if (attrs) {
-          decos.push(Decoration.node(pos, pos + node.nodeSize, attrs));
-        }
+      const attrs = buildFencedDivAttrs(node, resolver);
+      if (attrs) {
+        decos.push(Decoration.node(pos, pos + node.nodeSize, attrs));
       }
       return true;
     }
