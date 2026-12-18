@@ -8,12 +8,18 @@ import { TextSelection } from 'prosemirror-state';
 import {
   addColumnAfter,
   addRowAfter,
+  buildMenuActions,
   createFwmdEditorState,
+  currentSourcePlugin,
+  currentSourcePluginKey,
   deleteTable,
+  filterMenuActions,
   filterSlashItems,
   fwmdSchema,
   getActiveBlockType,
   getActiveLinkAttrs,
+  getActiveTopLevelBlock,
+  getActiveWritingSystemFromState,
   getAvailableWritingSystems,
   getSlashItems,
   insertExampleGroup,
@@ -26,6 +32,7 @@ import {
   parseFwmd,
   removeLink,
   serializeFwmd,
+  setCurrentSourceModeMeta,
   setHeading,
   setLink,
   setParagraph,
@@ -42,6 +49,7 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const srcDir = path.resolve(__dirname, '../src');
+const styleDir = path.resolve(__dirname, '../style');
 
 function applyCmd(state, cmd) {
   let next = state;
@@ -292,4 +300,155 @@ test('slash-items & slashMenuPlugin: filtering and trigger detection', () => {
   assert.equal(isSlashMenuOpen(slashState), true);
   slashState = slashState.apply(slashState.tr.insertText(' '));
   assert.equal(isSlashMenuOpen(slashState), false);
+});
+
+test('no \\XY or raw \\XY strings exist anywhere in packages/editor/src or style', () => {
+  const files = [...collectTsFiles(srcDir), path.join(styleDir, 'fwmd-editor.css')];
+  for (const f of files) {
+    const content = fs.readFileSync(f, 'utf8');
+    const rel = path.relative(path.resolve(srcDir, '..'), f);
+    assert.equal(content.includes('\\XY'), false, `Found forbidden \\XY in ${rel}`);
+  }
+});
+
+test('buildMenuActions & filterMenuActions match table, gloss, source, bold, and Arabic', () => {
+  const src = [
+    '---',
+    'fwmd: 1',
+    'vernacular: ta',
+    'analysis: en',
+    'writing-systems:',
+    '  ar: {name: Arabic, direction: rtl}',
+    '---',
+    '',
+    'Body paragraph.',
+  ].join('\n');
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = createFwmdEditorState(parsed.doc);
+  let chosenMode = 'rich';
+  let formatToggles = 0;
+  let metaToggles = 0;
+
+  const actions = buildMenuActions({
+    state,
+    dispatch(tr) {
+      state = state.apply(tr);
+    },
+    mode: 'rich',
+    setMode(m) {
+      chosenMode = m;
+    },
+    toggleFormatRow() {
+      formatToggles++;
+    },
+    toggleMetaDrawer() {
+      metaToggles++;
+    },
+  });
+
+  assert.ok(filterMenuActions(actions, 'table').some((a) => a.id === 'ins-table'));
+  assert.ok(filterMenuActions(actions, 'gloss').some((a) => a.id === 'ins-gloss'));
+  assert.ok(filterMenuActions(actions, 'source').some((a) => a.id === 'view-source'));
+  assert.ok(filterMenuActions(actions, 'bold').some((a) => a.id === 'fmt-bold'));
+  assert.ok(filterMenuActions(actions, 'arabic').some((a) => a.id === 'ws-lang-ar'));
+  assert.ok(filterMenuActions(actions, 'arabic').some((a) => a.id === 'ins-section-ar'));
+
+  // Execute View: Source & toggleFormatRow & toggleMetaDrawer
+  filterMenuActions(actions, 'full markdown source')[0].run();
+  assert.equal(chosenMode, 'source');
+  filterMenuActions(actions, 'formatting row')[0].run();
+  assert.equal(formatToggles, 1);
+  filterMenuActions(actions, 'metadata')[0].run();
+  assert.equal(metaToggles, 1);
+});
+
+test('ws-decorations: non-empty selection spanning an entire .v or .a mark reports active WS', () => {
+  const src = [
+    '---',
+    'fwmd: 1',
+    'vernacular: ta',
+    'analysis: en',
+    '---',
+    '',
+    'From [விலிருந்து]{.v} and [gloss]{.a} here.',
+  ].join('\n');
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = createFwmdEditorState(parsed.doc);
+  const fullText = state.doc.textContent;
+  const vWord = 'விலிருந்து';
+  const vIdx = fullText.indexOf(vWord);
+  // Paragraph starts at pos 2 (after front_matter size 1 + paragraph open 1)
+  const pmVFrom = 2 + vIdx;
+  const pmVTo = pmVFrom + vWord.length;
+
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, pmVFrom, pmVTo)));
+  const activeV = getActiveWritingSystemFromState(state);
+  assert.equal(activeV?.via, 'v');
+  assert.equal(activeV?.lang, 'ta');
+
+  const aWord = 'gloss';
+  const aIdx = fullText.indexOf(aWord);
+  const pmAFrom = 2 + aIdx;
+  const pmATo = pmAFrom + aWord.length;
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, pmAFrom, pmATo)));
+  const activeA = getActiveWritingSystemFromState(state);
+  assert.equal(activeA?.via, 'a');
+  assert.equal(activeA?.lang, 'en');
+
+  // Mixed selection ("From விலிருந்து") must not highlight .v
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 2, pmVTo)));
+  assert.equal(getActiveWritingSystemFromState(state), null);
+});
+
+test('current-source plugin: getActiveTopLevelBlock skips front_matter and tracks mode switches', () => {
+  const src = [
+    '---',
+    'fwmd: 1',
+    'vernacular: ta',
+    '---',
+    '',
+    'First block.',
+    '',
+    'Second block.',
+  ].join('\n');
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = createFwmdEditorState(parsed.doc);
+  state = state.reconfigure({
+    plugins: [
+      ...state.plugins,
+      currentSourcePlugin({
+        initialMode: 'rich',
+        isEditable: () => true,
+        getSerialized: () => parsed,
+      }),
+    ],
+  });
+
+  // In rich mode, activeBlock is null
+  assert.equal(currentSourcePluginKey.getState(state)?.mode, 'rich');
+  assert.equal(currentSourcePluginKey.getState(state)?.activeBlock, null);
+
+  // Move caret into Second block and switch to 'current' mode
+  const secondPos = 1 + state.doc.child(1).nodeSize + 2;
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, secondPos)));
+  state = state.apply(state.tr.setMeta(setCurrentSourceModeMeta, 'current'));
+
+  const ps = currentSourcePluginKey.getState(state);
+  assert.equal(ps?.mode, 'current');
+  assert.equal(ps?.activeBlock?.index, 2);
+  assert.equal(ps?.activeBlock?.node.textContent, 'Second block.');
+  assert.equal(getActiveTopLevelBlock(state)?.index, 2);
+
+  // Switch back to 'rich' -> clears activeBlock
+  state = state.apply(state.tr.setMeta(setCurrentSourceModeMeta, 'rich'));
+  assert.equal(currentSourcePluginKey.getState(state)?.activeBlock, null);
 });

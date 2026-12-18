@@ -73,6 +73,30 @@ export {
   type SlashMenuState,
 } from './plugins/slash-menu.js';
 export {
+  buildMenuActions,
+  filterMenuActions,
+  type MenuAction,
+  type MenuActionCategory,
+  type MenuActionContext,
+} from './plugins/menu-actions.js';
+export {
+  createMenuSearchController,
+  type MenuSearchController,
+} from './plugins/menu-search.js';
+export {
+  commitCurrentSourceOnView,
+  currentSourcePlugin,
+  currentSourcePluginKey,
+  getActiveTopLevelBlock,
+  setCurrentSourceModeMeta,
+  type ActiveTopLevelBlock,
+  type CurrentSourcePluginOptions,
+  type CurrentSourceState,
+} from './plugins/current-source.js';
+export {
+  openMenuSearchOnView,
+  setFormatRowOpenOnView,
+  syncToolbarOnView,
   toolbarPlugin,
   toolbarPluginKey,
   type ToolbarPluginOptions,
@@ -123,6 +147,7 @@ export type {
   EditorCodeAction,
   EditorDiagnostic,
   EditorHover,
+  EditorMode,
   FwmdEditor,
   FwmdEditorHost,
   PickerKind,

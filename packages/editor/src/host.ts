@@ -85,6 +85,7 @@ export interface EditorChangeEvent {
 }
 
 export type ToolbarMode = 'full' | 'compact' | 'none';
+export type EditorMode = 'rich' | 'current' | 'source';
 
 export interface AvailableWritingSystem {
   tag: string;
@@ -105,7 +106,9 @@ export interface FwmdEditorHost {
   editable?: boolean;
   spellcheck?: boolean;
   toolbar?: ToolbarMode;
+  mode?: EditorMode;
   onChange?(event: EditorChangeEvent): void;
+  onModeChange?(mode: EditorMode): void;
   onActiveWritingSystemChange?(info: ActiveSpanInfo | null): void;
   getHover?(mdOffset: number): Promise<EditorHover | null> | EditorHover | null;
   getCodeActions?(mdFrom: number, mdTo: number): Promise<EditorCodeAction[]> | EditorCodeAction[];
@@ -119,6 +122,10 @@ export interface FwmdEditor {
   getText(): string;
   setText(text: string): void;
   setEditable(editable: boolean): void;
+  getMode(): EditorMode;
+  setMode(mode: EditorMode): void;
+  openMenuSearch(): void;
+  setFormatRowOpen(open: boolean): void;
   setWritingSystems(ws: Record<string, WritingSystemOverride>): void;
   setDiagnostics(diagnostics: EditorDiagnostic[], version?: number): void;
   revealRange(mdFrom: number, mdTo?: number): void;

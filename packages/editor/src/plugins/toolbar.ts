@@ -1,3 +1,4 @@
+import { parseFrontMatter } from 'markdown-it-fwmd/ws';
 import { redo, undo } from 'prosemirror-history';
 import { type Command, Plugin, PluginKey } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
@@ -10,6 +11,7 @@ import {
   deleteColumn,
   deleteRow,
   deleteTable,
+  exitWritingSystem,
   getActiveBlockType,
   getAvailableWritingSystems,
   insertExampleGroup,
@@ -31,20 +33,48 @@ import {
   toggleStrike,
   toggleWritingSystem,
 } from '../commands.js';
-import type { ToolbarMode, WritingSystemOverride } from '../host.js';
+import type { EditorMode, ToolbarMode, WritingSystemOverride } from '../host.js';
 import { fwmdSchema } from '../schema.js';
 import { getMetaDefaults } from '../ws-resolve.js';
 import { type LinkPopoverHandle, openLinkPopover } from './link-popover.js';
-import { getActiveWritingSystemFromState, getMetaFromState, wsDecorationsPluginKey } from './ws-decorations.js';
+import { createMenuSearchController, type MenuSearchController } from './menu-search.js';
+import {
+  getActiveWritingSystemFromState,
+  getMetaFromState,
+  wsDecorationsPluginKey,
+} from './ws-decorations.js';
 import { buildWsPickerDropdownContent, positionDropdown } from './ws-picker.js';
 
 export const toolbarPluginKey = new PluginKey('fwmd-toolbar');
 
 export interface ToolbarPluginOptions {
   mode: ToolbarMode;
+  getEditorMode?: () => EditorMode;
+  setEditorMode?: (mode: EditorMode) => void;
   isEditable: () => boolean;
   subscribeEditable?: (cb: () => void) => () => void;
   getHostWs?: () => Record<string, WritingSystemOverride>;
+}
+
+interface ToolbarController {
+  sync: () => void;
+  openMenuSearch: () => void;
+  setFormatRowOpen: (open: boolean) => void;
+  toggleMetaDrawer: () => void;
+}
+
+const toolbarControllers = new WeakMap<EditorView, ToolbarController>();
+
+export function syncToolbarOnView(view: EditorView): void {
+  toolbarControllers.get(view)?.sync();
+}
+
+export function openMenuSearchOnView(view: EditorView): void {
+  toolbarControllers.get(view)?.openMenuSearch();
+}
+
+export function setFormatRowOpenOnView(view: EditorView, open: boolean): void {
+  toolbarControllers.get(view)?.setFormatRowOpen(open);
 }
 
 const BLOCK_LABELS: Record<ActiveBlockType, string> = {
@@ -59,6 +89,38 @@ const BLOCK_LABELS: Record<ActiveBlockType, string> = {
   code_block: 'Code',
 };
 
+function createSearchIconSvg(doc: Document): SVGSVGElement | HTMLElement {
+  if (typeof doc.createElementNS === 'function') {
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('width', '13');
+    svg.setAttribute('height', '13');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'fwmd-search-icon');
+    const circle = doc.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    circle.setAttribute('cx', '7');
+    circle.setAttribute('cy', '7');
+    circle.setAttribute('r', '4.5');
+    circle.setAttribute('fill', 'none');
+    circle.setAttribute('stroke', 'currentColor');
+    circle.setAttribute('stroke-width', '1.5');
+    const line = doc.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('x1', '10.5');
+    line.setAttribute('y1', '10.5');
+    line.setAttribute('x2', '14');
+    line.setAttribute('y2', '14');
+    line.setAttribute('stroke', 'currentColor');
+    line.setAttribute('stroke-width', '1.5');
+    line.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(circle);
+    svg.appendChild(line);
+    return svg;
+  }
+  const span = doc.createElement('span');
+  span.textContent = '⌕';
+  return span;
+}
+
 export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
   if (options.mode === 'none') {
     return new Plugin({ key: toolbarPluginKey });
@@ -72,10 +134,39 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         return {};
       }
 
+      const isCompact = options.mode === 'compact';
+      const getEditorMode = options.getEditorMode ?? (() => 'rich' as EditorMode);
+      const setEditorMode = options.setEditorMode ?? (() => {});
+
       const toolbarEl = doc.createElement('div');
-      toolbarEl.className = 'fwmd-toolbar';
+      toolbarEl.className = isCompact ? 'fwmd-toolbar is-compact' : 'fwmd-toolbar';
       toolbarEl.setAttribute('role', 'toolbar');
       toolbarEl.setAttribute('aria-label', 'Formatting');
+
+      const mainRow = doc.createElement('div');
+      mainRow.className = 'fwmd-toolbar-main';
+      const leftGroup = doc.createElement('div');
+      leftGroup.className = 'fwmd-toolbar-left';
+      const rightGroup = doc.createElement('div');
+      rightGroup.className = 'fwmd-toolbar-right';
+      mainRow.appendChild(leftGroup);
+      if (!isCompact) {
+        mainRow.appendChild(rightGroup);
+      }
+
+      const formatRow = doc.createElement('div');
+      formatRow.className = 'fwmd-toolbar-format-row';
+      formatRow.hidden = true;
+
+      const metaDrawer = doc.createElement('div');
+      metaDrawer.className = 'fwmd-toolbar-meta-drawer';
+      metaDrawer.hidden = true;
+
+      toolbarEl.appendChild(mainRow);
+      toolbarEl.appendChild(formatRow);
+      if (!isCompact) {
+        toolbarEl.appendChild(metaDrawer);
+      }
 
       const dropdownEl = doc.createElement('div');
       dropdownEl.className = 'fwmd-dropdown';
@@ -84,7 +175,10 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       doc.body.appendChild(dropdownEl);
 
       let activeDropdown: string | null = null;
+      let formatRowOpen = false;
+      let metaDrawerOpen = false;
       let linkPopover: LinkPopoverHandle | null = null;
+      let lastCommittedMetaRaw = '';
 
       const closeDropdown = () => {
         activeDropdown = null;
@@ -260,7 +354,8 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
           insertLanguageSection({ via: 'a' })(editorView.state, editorView.dispatch, editorView),
         );
         const meta = getMetaFromState(editorView.state);
-        const hostWs = options.getHostWs?.() ?? wsDecorationsPluginKey.getState(editorView.state)?.hostWs;
+        const hostWs =
+          options.getHostWs?.() ?? wsDecorationsPluginKey.getState(editorView.state)?.hostWs;
         for (const ws of getAvailableWritingSystems(meta, hostWs)) {
           const label = ws.name ? `${ws.name} (${ws.tag})` : ws.tag;
           appendDropdownAction(`Language section: ${label}`, undefined, false, () =>
@@ -275,8 +370,61 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         dropdownEl.hidden = false;
       };
 
-      // Build toolbar controls
-      const isCompact = options.mode === 'compact';
+      // Menu search pill (Full mode)
+      let searchBtn: HTMLButtonElement | null = null;
+      let menuSearch: MenuSearchController | null = null;
+
+      if (!isCompact) {
+        searchBtn = doc.createElement('button');
+        searchBtn.type = 'button';
+        searchBtn.className = 'fwmd-tb-btn fwmd-menu-search-trigger';
+        searchBtn.title = 'Search menus (Alt+/)';
+        searchBtn.setAttribute('aria-label', 'Search menus');
+        searchBtn.appendChild(createSearchIconSvg(doc));
+        const lbl = doc.createElement('span');
+        lbl.textContent = 'Menus';
+        const kbd = doc.createElement('kbd');
+        kbd.className = 'fwmd-kbd';
+        kbd.textContent = 'Alt+/';
+        searchBtn.appendChild(lbl);
+        searchBtn.appendChild(kbd);
+
+        searchBtn.addEventListener('mousedown', (e) => e.preventDefault());
+        searchBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          closeDropdown();
+          menuSearch?.open(searchBtn ?? undefined);
+        });
+      }
+
+      // Primary row buttons
+      const undoBtn = makeBtn({
+        label: '↶',
+        title: 'Undo (Mod+Z)',
+        ariaLabel: 'Undo',
+        onClick: () => runCmd(undo),
+      });
+
+      const redoBtn = makeBtn({
+        label: '↷',
+        title: 'Redo (Mod+Y)',
+        ariaLabel: 'Redo',
+        onClick: () => runCmd(redo),
+      });
+
+      const aaBtn = makeBtn({
+        label: 'Aa',
+        title: 'Formatting options',
+        ariaLabel: 'Formatting options',
+        className: 'fwmd-tb-aa',
+        onClick: () => {
+          closeDropdown();
+          formatRowOpen = !formatRowOpen;
+          syncState(editorView);
+        },
+      });
+      aaBtn.setAttribute('aria-expanded', 'false');
 
       const blockBtn = !isCompact
         ? makeBtn({
@@ -287,52 +435,6 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
             onClick: (btn) => openBlockMenu(btn),
           })
         : null;
-
-      const boldBtn = makeBtn({
-        label: 'B',
-        title: 'Bold (Mod+B)',
-        ariaLabel: 'Bold',
-        className: 'fwmd-tb-bold',
-        onClick: () => runCmd(toggleBold()),
-      });
-
-      const italicBtn = makeBtn({
-        label: 'I',
-        title: 'Italic (Mod+I)',
-        ariaLabel: 'Italic',
-        className: 'fwmd-tb-italic',
-        onClick: () => runCmd(toggleItalic()),
-      });
-
-      const strikeBtn = !isCompact
-        ? makeBtn({
-            label: 'S',
-            title: 'Strikethrough (Mod+Shift+X)',
-            ariaLabel: 'Strikethrough',
-            className: 'fwmd-tb-strike',
-            onClick: () => runCmd(toggleStrike()),
-          })
-        : null;
-
-      const codeBtn = !isCompact
-        ? makeBtn({
-            label: '</>',
-            title: 'Inline code (Mod+`)',
-            ariaLabel: 'Inline code',
-            className: 'fwmd-tb-mono',
-            onClick: () => runCmd(toggleCode()),
-          })
-        : null;
-
-      const linkBtn = makeBtn({
-        label: 'Link',
-        title: 'Insert or edit link',
-        ariaLabel: 'Link',
-        onClick: (btn) => {
-          closeDropdown();
-          linkPopover = openLinkPopover({ view: editorView, anchorEl: btn });
-        },
-      });
 
       const vBtn = makeBtn({
         label: 'V',
@@ -355,31 +457,6 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         className: 'fwmd-tb-dropdown-btn',
         onClick: (btn) => openWsMenu(btn),
       });
-
-      const bulletBtn = makeBtn({
-        label: '•',
-        title: 'Bullet list (Mod+Shift+8)',
-        ariaLabel: 'Bullet list',
-        onClick: () => runCmd(toggleBulletList()),
-      });
-
-      const orderedBtn = !isCompact
-        ? makeBtn({
-            label: '1.',
-            title: 'Numbered list (Mod+Shift+9)',
-            ariaLabel: 'Numbered list',
-            onClick: () => runCmd(toggleOrderedList()),
-          })
-        : null;
-
-      const hrBtn = !isCompact
-        ? makeBtn({
-            label: '—',
-            title: 'Insert divider (---)',
-            ariaLabel: 'Insert divider',
-            onClick: () => runCmd(insertHorizontalRule()),
-          })
-        : null;
 
       const tableBtn = !isCompact
         ? makeBtn({
@@ -408,48 +485,279 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
           })
         : null;
 
-      const undoBtn = makeBtn({
-        label: '↶',
-        title: 'Undo (Mod+Z)',
-        ariaLabel: 'Undo',
-        onClick: () => runCmd(undo),
+      // Secondary formatting row buttons
+      const boldBtn = makeBtn({
+        label: 'B',
+        title: 'Bold (Mod+B)',
+        ariaLabel: 'Bold',
+        className: 'fwmd-tb-bold',
+        onClick: () => runCmd(toggleBold()),
       });
 
-      const redoBtn = makeBtn({
-        label: '↷',
-        title: 'Redo (Mod+Y)',
-        ariaLabel: 'Redo',
-        onClick: () => runCmd(redo),
+      const italicBtn = makeBtn({
+        label: 'I',
+        title: 'Italic (Mod+I)',
+        ariaLabel: 'Italic',
+        className: 'fwmd-tb-italic',
+        onClick: () => runCmd(toggleItalic()),
       });
 
-      if (blockBtn) {
-        toolbarEl.appendChild(blockBtn);
-        toolbarEl.appendChild(makeSep());
+      const strikeBtn = makeBtn({
+        label: 'S',
+        title: 'Strikethrough (Mod+Shift+X)',
+        ariaLabel: 'Strikethrough',
+        className: 'fwmd-tb-strike',
+        onClick: () => runCmd(toggleStrike()),
+      });
+
+      const codeBtn = makeBtn({
+        label: '</>',
+        title: 'Inline code (Mod+`)',
+        ariaLabel: 'Inline code',
+        className: 'fwmd-tb-mono',
+        onClick: () => runCmd(toggleCode()),
+      });
+
+      const linkBtn = makeBtn({
+        label: 'Link',
+        title: 'Insert or edit link',
+        ariaLabel: 'Link',
+        onClick: (btn) => {
+          closeDropdown();
+          linkPopover = openLinkPopover({ view: editorView, anchorEl: btn });
+        },
+      });
+
+      const bulletBtn = makeBtn({
+        label: '•',
+        title: 'Bullet list (Mod+Shift+8)',
+        ariaLabel: 'Bullet list',
+        onClick: () => runCmd(toggleBulletList()),
+      });
+
+      const orderedBtn = !isCompact
+        ? makeBtn({
+            label: '1.',
+            title: 'Numbered list (Mod+Shift+9)',
+            ariaLabel: 'Numbered list',
+            onClick: () => runCmd(toggleOrderedList()),
+          })
+        : null;
+
+      const quoteBtn = !isCompact
+        ? makeBtn({
+            label: '❞',
+            title: 'Blockquote',
+            ariaLabel: 'Blockquote',
+            onClick: () => runCmd(toggleBlockquote()),
+          })
+        : null;
+
+      const hrBtn = !isCompact
+        ? makeBtn({
+            label: '—',
+            title: 'Insert divider (---)',
+            ariaLabel: 'Insert divider',
+            onClick: () => runCmd(insertHorizontalRule()),
+          })
+        : null;
+
+      const plainBtn = !isCompact
+        ? makeBtn({
+            label: 'Plain',
+            title: 'Exit writing-system span (Mod+Shift+Space / Esc)',
+            ariaLabel: 'Exit writing-system span',
+            onClick: () => runCmd(exitWritingSystem()),
+          })
+        : null;
+
+      // Mode segmented pill & Meta button (Full mode)
+      const modePill = doc.createElement('div');
+      modePill.className = 'fwmd-mode-pill';
+      modePill.setAttribute('role', 'radiogroup');
+      modePill.setAttribute('aria-label', 'Editor view mode');
+
+      const makeModeBtn = (mode: EditorMode, label: string, title: string): HTMLButtonElement => {
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fwmd-mode-btn';
+        btn.setAttribute('role', 'radio');
+        btn.setAttribute('aria-checked', 'false');
+        btn.textContent = label;
+        btn.title = title;
+        btn.addEventListener('mousedown', (e) => e.preventDefault());
+        btn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          closeDropdown();
+          setEditorMode(mode);
+        });
+        return btn;
+      };
+
+      const richBtn = makeModeBtn('rich', 'Rich', 'WYSIWYG everywhere');
+      const currentBtn = makeModeBtn('current', 'Current', 'Show Markdown for the active paragraph');
+      const sourceBtn = makeModeBtn('source', 'Source', 'Edit full Markdown source');
+      modePill.appendChild(richBtn);
+      modePill.appendChild(currentBtn);
+      modePill.appendChild(sourceBtn);
+
+      const metaBtn = !isCompact
+        ? makeBtn({
+            label: 'Meta',
+            title: 'FWMD metadata',
+            ariaLabel: 'Document metadata',
+            className: 'fwmd-tb-meta',
+            onClick: () => {
+              closeDropdown();
+              metaDrawerOpen = !metaDrawerOpen;
+              syncState(editorView);
+            },
+          })
+        : null;
+      metaBtn?.setAttribute('aria-expanded', 'false');
+
+      // Meta drawer DOM
+      const metaHeader = doc.createElement('div');
+      metaHeader.className = 'fwmd-meta-header';
+      const metaBadge = doc.createElement('span');
+      metaBadge.className = 'fwmd-fm-badge';
+      metaBadge.textContent = 'FWMD';
+      const metaSummary = doc.createElement('span');
+      metaSummary.className = 'fwmd-meta-summary';
+      metaHeader.appendChild(metaBadge);
+      metaHeader.appendChild(metaSummary);
+
+      const metaTextarea = doc.createElement('textarea');
+      metaTextarea.className = 'fwmd-meta-textarea';
+      metaTextarea.spellcheck = false;
+      metaTextarea.rows = 5;
+      metaTextarea.placeholder = '---\nfwmd: 1\nvernacular: \nanalysis: \n---';
+
+      const syncMetaSummary = (raw: string) => {
+        const parsedFm = raw ? parseFrontMatter(raw).frontMatter : null;
+        const v =
+          parsedFm && typeof parsedFm['vernacular'] === 'string' && parsedFm['vernacular']
+            ? parsedFm['vernacular']
+            : '—';
+        const a =
+          parsedFm && typeof parsedFm['analysis'] === 'string' && parsedFm['analysis']
+            ? parsedFm['analysis']
+            : '—';
+        metaSummary.textContent = ` · Vernacular: ${v} · Analysis: ${a}`;
+        if (metaBtn) {
+          metaBtn.title = `FWMD metadata · Vernacular: ${v} · Analysis: ${a}`;
+        }
+      };
+
+      metaTextarea.addEventListener('input', () => {
+        const val = metaTextarea.value;
+        metaTextarea.rows = Math.max(4, val.split('\n').length);
+        lastCommittedMetaRaw = val;
+        syncMetaSummary(val);
+
+        const docNode = editorView.state.doc;
+        const hasFm = docNode.childCount > 0 && docNode.child(0).type.name === 'front_matter';
+        if (hasFm) {
+          const fmNode = docNode.child(0);
+          if (val === fmNode.attrs.raw) return;
+          editorView.dispatch(
+            editorView.state.tr.setNodeMarkup(0, undefined, { ...fmNode.attrs, raw: val }),
+          );
+        } else if (val.trim().length > 0) {
+          const fmNode = fwmdSchema.nodes.front_matter.create({ raw: val });
+          editorView.dispatch(editorView.state.tr.insert(0, fmNode));
+        }
+      });
+
+      metaDrawer.appendChild(metaHeader);
+      metaDrawer.appendChild(metaTextarea);
+
+      // Assemble primary & secondary rows
+      if (isCompact) {
+        leftGroup.appendChild(aaBtn);
+        leftGroup.appendChild(makeSep());
+        leftGroup.appendChild(vBtn);
+        leftGroup.appendChild(aBtn);
+        leftGroup.appendChild(langBtn);
+        leftGroup.appendChild(makeSep());
+        leftGroup.appendChild(glossBtn);
+        leftGroup.appendChild(makeSep());
+        leftGroup.appendChild(undoBtn);
+        leftGroup.appendChild(redoBtn);
+
+        formatRow.appendChild(boldBtn);
+        formatRow.appendChild(italicBtn);
+        formatRow.appendChild(strikeBtn);
+        formatRow.appendChild(codeBtn);
+        formatRow.appendChild(linkBtn);
+        formatRow.appendChild(makeSep());
+        formatRow.appendChild(bulletBtn);
+      } else {
+        if (searchBtn) {
+          leftGroup.appendChild(searchBtn);
+          leftGroup.appendChild(makeSep());
+        }
+        leftGroup.appendChild(undoBtn);
+        leftGroup.appendChild(redoBtn);
+        leftGroup.appendChild(makeSep());
+        leftGroup.appendChild(aaBtn);
+        if (blockBtn) leftGroup.appendChild(blockBtn);
+        leftGroup.appendChild(vBtn);
+        leftGroup.appendChild(aBtn);
+        leftGroup.appendChild(langBtn);
+        leftGroup.appendChild(makeSep());
+        if (tableBtn) leftGroup.appendChild(tableBtn);
+        leftGroup.appendChild(glossBtn);
+        if (sectionBtn) leftGroup.appendChild(sectionBtn);
+
+        rightGroup.appendChild(modePill);
+        if (metaBtn) rightGroup.appendChild(metaBtn);
+
+        formatRow.appendChild(boldBtn);
+        formatRow.appendChild(italicBtn);
+        formatRow.appendChild(strikeBtn);
+        formatRow.appendChild(codeBtn);
+        formatRow.appendChild(linkBtn);
+        formatRow.appendChild(makeSep());
+        formatRow.appendChild(bulletBtn);
+        if (orderedBtn) formatRow.appendChild(orderedBtn);
+        if (quoteBtn) formatRow.appendChild(quoteBtn);
+        if (hrBtn) formatRow.appendChild(hrBtn);
+        if (plainBtn) {
+          formatRow.appendChild(makeSep());
+          formatRow.appendChild(plainBtn);
+        }
       }
-      toolbarEl.appendChild(boldBtn);
-      toolbarEl.appendChild(italicBtn);
-      if (strikeBtn) toolbarEl.appendChild(strikeBtn);
-      if (codeBtn) toolbarEl.appendChild(codeBtn);
-      toolbarEl.appendChild(linkBtn);
-      toolbarEl.appendChild(makeSep());
-      toolbarEl.appendChild(vBtn);
-      toolbarEl.appendChild(aBtn);
-      toolbarEl.appendChild(langBtn);
-      toolbarEl.appendChild(makeSep());
-      toolbarEl.appendChild(bulletBtn);
-      if (orderedBtn) toolbarEl.appendChild(orderedBtn);
-      if (hrBtn) toolbarEl.appendChild(hrBtn);
-      if (tableBtn) toolbarEl.appendChild(tableBtn);
-      toolbarEl.appendChild(glossBtn);
-      if (sectionBtn) toolbarEl.appendChild(sectionBtn);
-      toolbarEl.appendChild(makeSep());
-      toolbarEl.appendChild(undoBtn);
-      toolbarEl.appendChild(redoBtn);
 
       const parent = editorView.dom.parentNode;
       if (parent) {
         parent.insertBefore(toolbarEl, editorView.dom);
       }
+
+      const formatAndInsertButtons: (HTMLButtonElement | null)[] = [
+        undoBtn,
+        redoBtn,
+        aaBtn,
+        blockBtn,
+        vBtn,
+        aBtn,
+        langBtn,
+        tableBtn,
+        glossBtn,
+        sectionBtn,
+        boldBtn,
+        italicBtn,
+        strikeBtn,
+        codeBtn,
+        linkBtn,
+        bulletBtn,
+        orderedBtn,
+        quoteBtn,
+        hrBtn,
+        plainBtn,
+        metaBtn,
+      ];
 
       const setPressed = (btn: HTMLButtonElement | null, active: boolean) => {
         if (!btn) return;
@@ -463,10 +771,60 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         if (!editable) {
           closeDropdown();
           linkPopover?.close();
+          menuSearch?.close();
           return;
         }
 
+        const editorMode = getEditorMode();
+        const isSourceMode = editorMode === 'source';
+
+        if (isSourceMode) {
+          formatRowOpen = false;
+          metaDrawerOpen = false;
+          closeDropdown();
+          linkPopover?.close();
+        }
+
+        formatRow.hidden = !formatRowOpen || isSourceMode;
+        aaBtn.classList.toggle('is-active', formatRowOpen && !isSourceMode);
+        aaBtn.setAttribute('aria-expanded', formatRowOpen && !isSourceMode ? 'true' : 'false');
+
+        if (!isCompact) {
+          metaDrawer.hidden = !metaDrawerOpen || isSourceMode;
+          metaBtn?.classList.toggle('is-active', metaDrawerOpen && !isSourceMode);
+          metaBtn?.setAttribute(
+            'aria-expanded',
+            metaDrawerOpen && !isSourceMode ? 'true' : 'false',
+          );
+
+          const updateModeBtn = (btn: HTMLButtonElement, active: boolean) => {
+            btn.classList.toggle('is-active', active);
+            btn.setAttribute('aria-checked', active ? 'true' : 'false');
+          };
+          updateModeBtn(richBtn, editorMode === 'rich');
+          updateModeBtn(currentBtn, editorMode === 'current');
+          updateModeBtn(sourceBtn, editorMode === 'source');
+        }
+
+        for (const b of formatAndInsertButtons) {
+          if (b) b.disabled = isSourceMode;
+        }
+
         const state = view.state;
+        const fmNode =
+          state.doc.childCount > 0 && state.doc.child(0).type.name === 'front_matter'
+            ? state.doc.child(0)
+            : null;
+        const fmRaw = fmNode ? String(fmNode.attrs.raw || '') : '';
+        if (fmRaw !== lastCommittedMetaRaw) {
+          lastCommittedMetaRaw = fmRaw;
+          metaTextarea.value = fmRaw;
+          metaTextarea.rows = Math.max(4, (fmRaw || '\n\n\n').split('\n').length);
+        }
+        syncMetaSummary(fmRaw);
+
+        if (isSourceMode) return;
+
         if (blockBtn) {
           blockBtn.textContent = `${BLOCK_LABELS[getActiveBlockType(state)]} ▾`;
         }
@@ -488,11 +846,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         setPressed(vBtn, activeWs?.via === 'v');
         setPressed(aBtn, activeWs?.via === 'a');
         setPressed(langBtn, !!(activeWs && !activeWs.via));
-        if (activeWs?.lang && !activeWs.via) {
-          langBtn.textContent = `${activeWs.lang} ▾`;
-        } else {
-          langBtn.textContent = 'Lang ▾';
-        }
+        langBtn.textContent = activeWs?.lang && !activeWs.via ? `${activeWs.lang} ▾` : 'Lang ▾';
 
         const { $from } = state.selection;
         let inBullet = false;
@@ -510,11 +864,53 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         }
         setPressed(bulletBtn, inBullet);
         setPressed(orderedBtn, inOrdered);
+        setPressed(quoteBtn, getActiveBlockType(state) === 'blockquote');
         setPressed(tableBtn, isInTable(state));
 
         undoBtn.disabled = !undo(state);
         redoBtn.disabled = !redo(state);
       };
+
+      if (!isCompact) {
+        menuSearch = createMenuSearchController({
+          doc,
+          view: editorView,
+          getDefaultAnchor: () => searchBtn,
+          getContext: () => ({
+            hostWs: options.getHostWs?.(),
+            mode: getEditorMode(),
+            setMode: (next) => setEditorMode(next),
+            toggleFormatRow: () => {
+              formatRowOpen = !formatRowOpen;
+              syncState(editorView);
+            },
+            toggleMetaDrawer: () => {
+              metaDrawerOpen = !metaDrawerOpen;
+              syncState(editorView);
+            },
+            openLink: () => {
+              linkPopover = openLinkPopover({ view: editorView, anchorEl: linkBtn });
+            },
+          }),
+        });
+      }
+
+      const controller: ToolbarController = {
+        sync: () => syncState(editorView),
+        openMenuSearch: () => {
+          closeDropdown();
+          menuSearch?.open(searchBtn ?? undefined);
+        },
+        setFormatRowOpen: (open: boolean) => {
+          formatRowOpen = open;
+          syncState(editorView);
+        },
+        toggleMetaDrawer: () => {
+          metaDrawerOpen = !metaDrawerOpen;
+          syncState(editorView);
+        },
+      };
+      toolbarControllers.set(editorView, controller);
 
       const onDocMouseDown = (e: MouseEvent) => {
         const target = e.target as Node | null;
@@ -546,9 +942,11 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
           syncState(view);
         },
         destroy() {
+          toolbarControllers.delete(editorView);
           unsubEditable?.();
           closeDropdown();
           linkPopover?.destroy();
+          menuSearch?.destroy();
           doc.removeEventListener('mousedown', onDocMouseDown);
           doc.removeEventListener('keydown', onDocKeyDown);
           toolbarEl.remove();

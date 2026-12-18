@@ -178,6 +178,15 @@ function findContiguousMarkSpan(
   return { from: parentStart + runStart, to: parentStart + runEnd };
 }
 
+function sameWsMark(a: Mark, b: Mark): boolean {
+  return (
+    a.type === b.type &&
+    (a.attrs.lang ?? null) === (b.attrs.lang ?? null) &&
+    (a.attrs.via ?? null) === (b.attrs.via ?? null) &&
+    (a.attrs.dir ?? null) === (b.attrs.dir ?? null)
+  );
+}
+
 function computeActiveWs(
   doc: PmNode,
   selection: EditorState['selection'],
@@ -185,25 +194,57 @@ function computeActiveWs(
   resolver: WsResolver,
 ): { activeInfo: ActiveSpanInfo | null; activeDecorations: Decoration[] } {
   const $from = selection.$from;
-  const marks = storedMarks ?? $from.marks();
-  const wsMark = marks.find((m) => m.type.name === 'ws');
 
-  if (wsMark) {
-    const { active } = resolver.resolveElement({
-      lang: wsMark.attrs.lang as string | null,
-      via: wsMark.attrs.via as 'v' | 'a' | null,
-      dir: wsMark.attrs.dir as string | null,
+  if (!selection.empty) {
+    let firstWs: Mark | null = null;
+    let uniform = true;
+    let sawInline = false;
+    doc.nodesBetween(selection.from, selection.to, (node) => {
+      if (!uniform) return false;
+      if (node.isInline) {
+        sawInline = true;
+        const m = node.marks.find((x) => x.type.name === 'ws') ?? null;
+        if (!m) {
+          uniform = false;
+          return false;
+        }
+        if (!firstWs) firstWs = m;
+        else if (!sameWsMark(firstWs, m)) {
+          uniform = false;
+          return false;
+        }
+        return false;
+      }
+      return true;
     });
-    const activeDecorations: Decoration[] = [];
-    if (selection.empty) {
+    if (sawInline && uniform && firstWs) {
+      const ws = firstWs as Mark;
+      const { active } = resolver.resolveElement({
+        lang: ws.attrs.lang as string | null,
+        via: ws.attrs.via as 'v' | 'a' | null,
+        dir: ws.attrs.dir as string | null,
+      });
+      return { activeInfo: active, activeDecorations: [] };
+    }
+  } else {
+    const marks = storedMarks ?? $from.marks();
+    const wsMark = marks.find((m) => m.type.name === 'ws');
+
+    if (wsMark) {
+      const { active } = resolver.resolveElement({
+        lang: wsMark.attrs.lang as string | null,
+        via: wsMark.attrs.via as 'v' | 'a' | null,
+        dir: wsMark.attrs.dir as string | null,
+      });
+      const activeDecorations: Decoration[] = [];
       const span = findContiguousMarkSpan(doc, selection.from, wsMark);
       if (span && span.from < span.to) {
         activeDecorations.push(
           Decoration.inline(span.from, span.to, { class: 'fwmd-ws-active' }),
         );
       }
+      return { activeInfo: active, activeDecorations };
     }
-    return { activeInfo: active, activeDecorations };
   }
 
   for (let d = $from.depth; d >= 1; d--) {

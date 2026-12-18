@@ -33,7 +33,7 @@ export class FrontMatterNodeView implements NodeView {
 
     const doc = view.dom.ownerDocument;
     this.dom = doc.createElement('div');
-    this.dom.className = 'fwmd-fm-card';
+    this.dom.className = 'fwmd-fm-card fwmd-frontmatter';
     this.dom.setAttribute('data-fwmd-front-matter', 'true');
 
     const strip = doc.createElement('div');

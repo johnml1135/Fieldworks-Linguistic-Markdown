@@ -1,4 +1,4 @@
-import { baseKeymap, chainCommands, exitCode, toggleMark } from 'prosemirror-commands';
+import { baseKeymap, chainCommands, exitCode } from 'prosemirror-commands';
 import { dropCursor } from 'prosemirror-dropcursor';
 import { gapCursor } from 'prosemirror-gapcursor';
 import { history, redo, undo } from 'prosemirror-history';
@@ -37,6 +37,7 @@ import {
 import type {
   ActiveSpanInfo,
   EditorDiagnostic,
+  EditorMode,
   FwmdEditor,
   FwmdEditorHost,
   ToggleWritingSystemOptions,
@@ -48,10 +49,20 @@ import { FrontMatterNodeView } from './nodeviews/front-matter-nodeview.js';
 import { GlossNodeView } from './nodeviews/gloss-nodeview.js';
 import { parseFwmd, type ParsedDoc } from './parse.js';
 import { bubbleMenuPlugin } from './plugins/bubble-menu.js';
+import {
+  commitCurrentSourceOnView,
+  currentSourcePlugin,
+  setCurrentSourceModeMeta,
+} from './plugins/current-source.js';
 import { diagnosticsPlugin, setDiagnosticsMeta } from './plugins/diagnostics.js';
 import { exampleNumbersPlugin } from './plugins/example-numbers.js';
 import { slashMenuPlugin } from './plugins/slash-menu.js';
-import { toolbarPlugin } from './plugins/toolbar.js';
+import {
+  openMenuSearchOnView,
+  setFormatRowOpenOnView,
+  syncToolbarOnView,
+  toolbarPlugin,
+} from './plugins/toolbar.js';
 import {
   getActiveWritingSystemFromState,
   setWritingSystemsMeta,
@@ -61,6 +72,41 @@ import { fwmdSchema } from './schema.js';
 import { serializeFwmd, type SerializePrev, type TextChange } from './serialize.js';
 
 const APPLY_EDITS_META = 'fwmd-apply-edits';
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function computeMinimalChanges(prev: string, next: string): TextChange[] {
+  if (prev === next) return [];
+  let start = 0;
+  const minLen = Math.min(prev.length, next.length);
+  while (start < minLen && prev.charCodeAt(start) === next.charCodeAt(start)) {
+    start++;
+  }
+  if (start > 0 && isLowSurrogate(prev.charCodeAt(start))) {
+    start--;
+  }
+  let prevEnd = prev.length;
+  let nextEnd = next.length;
+  while (
+    prevEnd > start &&
+    nextEnd > start &&
+    prev.charCodeAt(prevEnd - 1) === next.charCodeAt(nextEnd - 1)
+  ) {
+    prevEnd--;
+    nextEnd--;
+  }
+  if (prevEnd < prev.length && isHighSurrogate(prev.charCodeAt(prevEnd - 1))) {
+    prevEnd++;
+    nextEnd++;
+  }
+  return [{ from: start, to: prevEnd, insert: next.slice(start, nextEnd) }];
+}
 
 function markInputRule(regexp: RegExp, markType: MarkType): InputRule {
   return new InputRule(regexp, (state, match, start, end) => {
@@ -177,9 +223,13 @@ export interface EditorStateOptions {
   getHostWs?: () => Record<string, WritingSystemOverride>;
   onActiveWritingSystemChange?: (info: ActiveSpanInfo | null) => void;
   getSourceMap?: () => import('./source-map.js').SourceMap | null;
+  getSerialized?: () => SerializePrev | null;
   isEditable?: () => boolean;
   subscribeEditable?: (cb: () => void) => () => void;
   toolbar?: ToolbarMode;
+  mode?: EditorMode;
+  getEditorMode?: () => EditorMode;
+  setEditorMode?: (mode: EditorMode) => void;
   withUiPlugins?: boolean;
   getHover?: FwmdEditorHost['getHover'];
   getCodeActions?: FwmdEditorHost['getCodeActions'];
@@ -213,6 +263,16 @@ export function createFwmdEditorState(
       onActiveWritingSystemChange: options.onActiveWritingSystemChange,
     }),
     exampleNumbersPlugin(),
+    ...(options.withUiPlugins
+      ? [
+          currentSourcePlugin({
+            initialMode: options.getEditorMode?.() ?? options.mode ?? 'rich',
+            isEditable: editableFn,
+            subscribeEditable: options.subscribeEditable,
+            getSerialized: options.getSerialized ?? (() => null),
+          }),
+        ]
+      : []),
     diagnosticsPlugin({
       getSourceMap: options.getSourceMap,
       isEditable: editableFn,
@@ -224,12 +284,15 @@ export function createFwmdEditorState(
       ? [
           toolbarPlugin({
             mode: options.toolbar ?? 'full',
+            getEditorMode: options.getEditorMode,
+            setEditorMode: options.setEditorMode,
             isEditable: editableFn,
             subscribeEditable: options.subscribeEditable,
             getHostWs: options.getHostWs,
           }),
           bubbleMenuPlugin({
             isEditable: editableFn,
+            getEditorMode: options.getEditorMode,
             subscribeEditable: options.subscribeEditable,
             getHostWs: options.getHostWs,
           }),
@@ -251,7 +314,9 @@ export function createFwmdEditor(
 ): FwmdEditor {
   const doc = container.ownerDocument;
   let currentText = initialText;
+  let lastEmittedText = initialText;
   let isEditable = host.editable !== false;
+  let mode: EditorMode = host.mode ?? 'rich';
   let hostWs: Record<string, WritingSystemOverride> = { ...(host.writingSystems || {}) };
   let version = 0;
   let destroyed = false;
@@ -259,6 +324,9 @@ export function createFwmdEditor(
   let prevSerialize: SerializePrev | null = null;
   let view: EditorView | null = null;
   let wrapperEl: HTMLElement | null = null;
+  let fullSourceEl: HTMLTextAreaElement | null = null;
+  let fullSourceTimer: ReturnType<typeof setTimeout> | null = null;
+  let fullSourceDirty = false;
   let errorBannerEl: HTMLElement | null = null;
   const editableListeners = new Set<() => void>();
 
@@ -267,6 +335,33 @@ export function createFwmdEditor(
     return () => {
       editableListeners.delete(cb);
     };
+  };
+
+  const syncWrapperClasses = () => {
+    if (!wrapperEl) return;
+    const hasToolbar = (host.toolbar ?? 'full') !== 'none' && isEditable;
+    wrapperEl.classList.toggle('fwmd-has-toolbar', hasToolbar);
+    wrapperEl.setAttribute('data-fwmd-mode', mode);
+  };
+
+  const clearFullSourceTimer = () => {
+    if (fullSourceTimer !== null) {
+      clearTimeout(fullSourceTimer);
+      fullSourceTimer = null;
+    }
+  };
+
+  const flushFullSourceChange = () => {
+    clearFullSourceTimer();
+    if (!fullSourceEl) return;
+    const nextText = fullSourceEl.value;
+    currentText = nextText;
+    if (nextText !== lastEmittedText) {
+      const changes = computeMinimalChanges(lastEmittedText, nextText);
+      lastEmittedText = nextText;
+      version++;
+      host.onChange?.({ text: nextText, changes, version });
+    }
   };
 
   const clearErrorBanner = () => {
@@ -304,6 +399,12 @@ export function createFwmdEditor(
   };
 
   const destroyView = () => {
+    clearFullSourceTimer();
+    if (fullSourceEl) {
+      fullSourceEl.remove();
+      fullSourceEl = null;
+    }
+    fullSourceDirty = false;
     if (view) {
       view.destroy();
       view = null;
@@ -320,14 +421,71 @@ export function createFwmdEditor(
       getHostWs: () => hostWs,
       onActiveWritingSystemChange: host.onActiveWritingSystemChange,
       getSourceMap: () => prevSerialize?.sourceMap ?? null,
+      getSerialized: () => prevSerialize,
       isEditable: () => isEditable,
       subscribeEditable,
       toolbar: host.toolbar ?? 'full',
+      mode,
+      getEditorMode: () => mode,
+      setEditorMode: (next) => editor.setMode(next),
       withUiPlugins: true,
       getHover: host.getHover,
       getCodeActions: host.getCodeActions,
       applyEdits: (edits) => editor.applyEdits(edits),
     });
+
+  const syncFullSourceDom = () => {
+    if (!view || !wrapperEl) return;
+    if (mode === 'source') {
+      view.dom.style.display = 'none';
+      if (!fullSourceEl) {
+        const ta = doc.createElement('textarea');
+        ta.className = 'fwmd-full-source';
+        ta.spellcheck = false;
+        ta.value = currentText;
+        ta.readOnly = !isEditable;
+        ta.addEventListener('input', () => {
+          fullSourceDirty = true;
+          currentText = ta.value;
+          clearFullSourceTimer();
+          fullSourceTimer = setTimeout(() => {
+            flushFullSourceChange();
+          }, 150);
+        });
+        wrapperEl.appendChild(ta);
+        fullSourceEl = ta;
+        ta.focus();
+      } else {
+        fullSourceEl.readOnly = !isEditable;
+      }
+      return;
+    }
+
+    clearFullSourceTimer();
+    if (fullSourceEl) {
+      const nextText = fullSourceEl.value;
+      const wasDirty = fullSourceDirty;
+      fullSourceEl.remove();
+      fullSourceEl = null;
+      fullSourceDirty = false;
+      view.dom.style.display = '';
+
+      if (wasDirty) {
+        flushFullSourceChange();
+        const parsed = parseFwmd(nextText);
+        if (!parsed.ok) {
+          reportError(parsed);
+        } else {
+          prevSerialize = parsed;
+          currentText = nextText;
+          lastEmittedText = nextText;
+          view.updateState(createEditorState(parsed.doc));
+        }
+      }
+    } else {
+      view.dom.style.display = '';
+    }
+  };
 
   const mountView = (parsed: ParsedDoc) => {
     clearErrorBanner();
@@ -337,6 +495,19 @@ export function createFwmdEditor(
     const state = createEditorState(parsed.doc);
     wrapperEl = doc.createElement('div');
     wrapperEl.className = 'fwmd-editor';
+    syncWrapperClasses();
+    wrapperEl.addEventListener(
+      'keydown',
+      (e) => {
+        if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === '/' || e.code === 'Slash')) {
+          if (!isEditable || (host.toolbar ?? 'full') === 'none') return;
+          e.preventDefault();
+          e.stopPropagation();
+          editor.openMenuSearch();
+        }
+      },
+      true,
+    );
     container.appendChild(wrapperEl);
 
     view = new EditorView(wrapperEl, {
@@ -382,6 +553,7 @@ export function createFwmdEditor(
           if (applyEditsData) {
             prevSerialize = applyEditsData.parsed;
             currentText = applyEditsData.text;
+            lastEmittedText = currentText;
             version++;
             host.onChange?.({
               text: currentText,
@@ -392,6 +564,7 @@ export function createFwmdEditor(
             const serialized = serializeFwmd(nextState.doc, prevSerialize);
             prevSerialize = serialized;
             currentText = serialized.markdown;
+            lastEmittedText = currentText;
             version++;
             host.onChange?.({
               text: serialized.markdown,
@@ -402,6 +575,10 @@ export function createFwmdEditor(
         }
       },
     });
+
+    if (mode === 'source') {
+      syncFullSourceDom();
+    }
   };
 
   const initialParsed = parseFwmd(initialText);
@@ -418,7 +595,10 @@ export function createFwmdEditor(
 
     setText(text: string): void {
       if (destroyed || text === currentText) return;
+      clearFullSourceTimer();
+      fullSourceDirty = false;
       currentText = text;
+      lastEmittedText = text;
       const parsed = parseFwmd(text);
       if (!parsed.ok) {
         destroyView();
@@ -435,18 +615,61 @@ export function createFwmdEditor(
 
       prevSerialize = parsed;
       version++;
-      view.updateState(createEditorState(parsed.doc));
+      if (mode === 'source' && fullSourceEl) {
+        fullSourceEl.value = text;
+      } else {
+        view.updateState(createEditorState(parsed.doc));
+      }
     },
 
     setEditable(editable: boolean): void {
       if (destroyed || isEditable === editable) return;
       isEditable = editable;
+      syncWrapperClasses();
+      if (fullSourceEl) {
+        fullSourceEl.readOnly = !isEditable;
+      }
       if (view) {
         view.setProps({ editable: () => isEditable });
       }
       for (const cb of editableListeners) {
         cb();
       }
+    },
+
+    getMode(): EditorMode {
+      return mode;
+    },
+
+    setMode(nextMode: EditorMode): void {
+      if (destroyed || mode === nextMode) return;
+      if (mode === 'current' && view && !commitCurrentSourceOnView(view)) {
+        return;
+      }
+      const prevMode = mode;
+      mode = nextMode;
+      syncWrapperClasses();
+      if (view) {
+        if (prevMode === 'source' || nextMode === 'source') {
+          syncFullSourceDom();
+        }
+        if (nextMode !== 'source') {
+          view.dispatch(view.state.tr.setMeta(setCurrentSourceModeMeta, nextMode));
+          view.focus();
+        }
+        syncToolbarOnView(view);
+      }
+      host.onModeChange?.(mode);
+    },
+
+    openMenuSearch(): void {
+      if (destroyed || !view || !isEditable) return;
+      openMenuSearchOnView(view);
+    },
+
+    setFormatRowOpen(open: boolean): void {
+      if (destroyed || !view) return;
+      setFormatRowOpenOnView(view, open);
     },
 
     setWritingSystems(ws: Record<string, WritingSystemOverride>): void {
@@ -471,6 +694,9 @@ export function createFwmdEditor(
 
     revealRange(mdFrom: number, mdTo?: number): void {
       if (destroyed || !view || !prevSerialize) return;
+      if (mode === 'source') {
+        this.setMode('rich');
+      }
       const range = prevSerialize.sourceMap.mdRangeToPm(mdFrom, mdTo ?? mdFrom);
       const max = view.state.doc.content.size;
       const from = Math.max(0, Math.min(max, range.from));
@@ -508,7 +734,20 @@ export function createFwmdEditor(
 
       if (!view) {
         currentText = nextText;
+        lastEmittedText = nextText;
         mountView(parsed);
+        version++;
+        host.onChange?.({ text: nextText, changes: edits, version });
+        return;
+      }
+
+      if (mode === 'source' && fullSourceEl) {
+        fullSourceDirty = false;
+        clearFullSourceTimer();
+        currentText = nextText;
+        lastEmittedText = nextText;
+        fullSourceEl.value = nextText;
+        prevSerialize = parsed;
         version++;
         host.onChange?.({ text: nextText, changes: edits, version });
         return;
@@ -526,28 +765,32 @@ export function createFwmdEditor(
     },
 
     toggleWritingSystem(opts: ToggleWritingSystemOptions): boolean {
-      if (!view || !isEditable) return false;
+      if (!view || !isEditable || mode === 'source') return false;
       const ok = toggleWritingSystem(opts)(view.state, view.dispatch, view);
       if (ok) view.focus();
       return ok;
     },
 
     exitWritingSystem(): boolean {
-      if (!view || !isEditable) return false;
+      if (!view || !isEditable || mode === 'source') return false;
       const ok = exitWritingSystem()(view.state, view.dispatch, view);
       if (ok) view.focus();
       return ok;
     },
 
     insertGlossExample(): boolean {
-      if (!view || !isEditable) return false;
+      if (!view || !isEditable || mode === 'source') return false;
       const ok = insertGlossExample()(view.state, view.dispatch, view);
       if (ok) view.focus();
       return ok;
     },
 
     focus(): void {
-      view?.focus();
+      if (mode === 'source' && fullSourceEl) {
+        fullSourceEl.focus();
+      } else {
+        view?.focus();
+      }
     },
 
     destroy(): void {

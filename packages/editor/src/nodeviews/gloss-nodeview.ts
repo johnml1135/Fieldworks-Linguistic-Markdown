@@ -264,7 +264,10 @@ export class GlossNodeView implements NodeView {
     const parsed = parseGlossTiers(raw, this.lastResolver.defaults);
 
     this.rawToggleBtn.hidden = !editable || !parsed.ok;
-    this.rawToggleBtn.textContent = this.rawMode ? 'interlinear' : 'raw \\XY';
+    this.rawToggleBtn.textContent = this.rawMode ? 'Grid' : 'Source';
+    this.rawToggleBtn.title = this.rawMode
+      ? 'Switch to interlinear grid view'
+      : 'Edit gloss Markdown source';
 
     if (!parsed.ok || this.rawMode) {
       this.model = null;

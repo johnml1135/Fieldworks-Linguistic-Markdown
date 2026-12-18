@@ -9,7 +9,7 @@ import {
   toggleStrike,
   toggleWritingSystem,
 } from '../commands.js';
-import type { WritingSystemOverride } from '../host.js';
+import type { EditorMode, WritingSystemOverride } from '../host.js';
 import { fwmdSchema } from '../schema.js';
 import { type LinkPopoverHandle, openLinkPopover } from './link-popover.js';
 import { isSlashMenuOpen } from './slash-menu.js';
@@ -20,6 +20,7 @@ export const bubbleMenuPluginKey = new PluginKey('fwmd-bubble-menu');
 
 export interface BubbleMenuPluginOptions {
   isEditable: () => boolean;
+  getEditorMode?: () => EditorMode;
   subscribeEditable?: (cb: () => void) => () => void;
   getHostWs?: () => Record<string, WritingSystemOverride>;
 }
@@ -146,6 +147,7 @@ export function bubbleMenuPlugin(options: BubbleMenuPluginOptions): Plugin {
         const shouldShow =
           !suppressed &&
           options.isEditable() &&
+          options.getEditorMode?.() !== 'source' &&
           !sel.empty &&
           sel instanceof TextSelection &&
           getActiveBlockType(state) !== 'code_block' &&
@@ -166,6 +168,7 @@ export function bubbleMenuPlugin(options: BubbleMenuPluginOptions): Plugin {
         setPressed(vBtn, activeWs?.via === 'v');
         setPressed(aBtn, activeWs?.via === 'a');
         setPressed(langBtn, !!(activeWs && !activeWs.via));
+        langBtn.textContent = activeWs?.lang && !activeWs.via ? `${activeWs.lang} ▾` : 'Lang ▾';
 
         const start = view.coordsAtPos(sel.from);
         const end = view.coordsAtPos(sel.to);
