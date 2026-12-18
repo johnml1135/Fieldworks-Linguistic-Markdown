@@ -2,7 +2,7 @@
   "name": "fwmd",
   "publisher": "johnml1135",
   "displayName": "FieldWorks Markdown",
-  "description": "Multi-language preview, diagnostics, and syntax highlighting for FieldWorks Markdown",
+  "description": "Multi-language preview, WYSIWYG live editor, diagnostics, and syntax highlighting for FieldWorks Markdown",
   "version": "0.1.0",
   "license": "MIT",
   "engines": {
@@ -138,8 +138,11 @@
   },
   "scripts": {
     "build": "node build.mjs",
+    "build:tests": "node build.mjs --tests",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:electron": "npm run build:tests && vscode-test",
+    "package": "npm run build && vsce package --no-dependencies"
   },
   "dependencies": {
     "@fwmd/editor": "0.1.0",
@@ -147,10 +150,15 @@
   },
   "devDependencies": {
     "@types/markdown-it": "^14.1.2",
+    "@types/mocha": "^10.0.10",
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.100.0",
+    "@vscode/test-cli": "^0.0.16",
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.25.12",
     "markdown-it": "^14.1.0",
+    "mocha": "^12.0.3",
     "typescript": "^5.6.0"
   }
 }

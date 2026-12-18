@@ -8,6 +8,8 @@ const common = {
   sourcemap: true,
 };
 
+const withTests = process.argv.includes('--tests');
+
 await Promise.all([
   build({
     ...common,
@@ -29,4 +31,14 @@ await Promise.all([
     target: 'es2022',
     sourcemap: true,
   }),
+  ...(withTests
+    ? [
+        build({
+          ...common,
+          entryPoints: ['test/electron/smoke.test.ts'],
+          outfile: 'dist/test/smoke.test.cjs',
+          external: ['vscode', 'mocha'],
+        }),
+      ]
+    : []),
 ]);
