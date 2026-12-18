@@ -1,5 +1,5 @@
 {
-  "name": "fieldworks-linguistic-markdown",
+  "name": "fieldworks-markdown",
   "private": true,
   "workspaces": [
     "packages/*"

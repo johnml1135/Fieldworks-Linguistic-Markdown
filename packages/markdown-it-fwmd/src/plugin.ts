@@ -1,4 +1,4 @@
-// markdown-it-fwmd: FieldWorks Linguistic Markdown on top of markdown-it-attrs and
+// markdown-it-fwmd: FieldWorks Markdown on top of markdown-it-attrs and
 // markdown-it-bracketed-spans. Same output as filters/fwmd.lua; rules in spec/fwmd.md.
 import type MarkdownIt from 'markdown-it';
 import attrs from 'markdown-it-attrs';

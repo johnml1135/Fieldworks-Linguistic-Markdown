@@ -1,4 +1,4 @@
--- fwmd.lua: FieldWorks Linguistic Markdown (FWMD) renderer and checker.
+-- fwmd.lua: FieldWorks Markdown (FWMD) renderer and checker.
 --
 -- Render:  pandoc -f commonmark_x-smart-emoji-alerts-tex_math_dollars-definition_lists-task_lists-implicit_header_references \
 --                 -L filters/fwmd.lua -t html file.md

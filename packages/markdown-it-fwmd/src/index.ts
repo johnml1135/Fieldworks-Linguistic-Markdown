@@ -1,4 +1,4 @@
-// markdown-it-fwmd: FieldWorks Linguistic Markdown for markdown-it. The default export is the plugin.
+// markdown-it-fwmd: FieldWorks Markdown for markdown-it. The default export is the plugin.
 export { default } from './plugin.js';
 export { fwmdSyntax, readMeta } from './plugin.js';
 export type { Ctx } from './plugin.js';

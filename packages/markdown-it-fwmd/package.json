@@ -1,7 +1,7 @@
 {
   "name": "markdown-it-fwmd",
   "version": "0.2.0",
-  "description": "markdown-it plugin for FieldWorks Linguistic Markdown (FWMD)",
+  "description": "markdown-it plugin for FieldWorks Markdown (FWMD)",
   "main": "dist/cjs/index.js",
   "module": "dist/esm/index.js",
   "types": "dist/cjs/index.d.ts",
@@ -55,10 +55,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/johnml1135/Fieldworks-Linguistic-Markdown.git",
+    "url": "git+https://github.com/johnml1135/Fieldworks-Markdown.git",
     "directory": "packages/markdown-it-fwmd"
   },
-  "homepage": "https://github.com/johnml1135/Fieldworks-Linguistic-Markdown#readme",
+  "homepage": "https://github.com/johnml1135/Fieldworks-Markdown#readme",
   "keywords": [
     "markdown-it",
     "markdown-it-plugin",

@@ -1,4 +1,4 @@
-# FieldWorks Linguistic Markdown (FWMD)
+# FieldWorks Markdown (FWMD)
 
 Name files `*.fw.md` (any name works; `fwmd: 1` in the front matter is the real marker).
 
