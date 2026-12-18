@@ -145,10 +145,11 @@ export function bubbleMenuPlugin(options: BubbleMenuPluginOptions): Plugin {
       const updateView = (view: EditorView) => {
         const state = view.state;
         const sel = state.selection;
+        const editorMode = options.getEditorMode ? options.getEditorMode() : 'rich';
         const shouldShow =
           !suppressed &&
           options.isEditable() &&
-          options.getEditorMode?.() !== 'source' &&
+          editorMode === 'rich' &&
           !sel.empty &&
           sel instanceof TextSelection &&
           getActiveBlockType(state) !== 'code_block' &&

@@ -235,6 +235,7 @@ export interface EditorStateOptions {
   mode?: EditorMode;
   getEditorMode?: () => EditorMode;
   setEditorMode?: (mode: EditorMode) => void;
+  onExitCurrentToRich?: () => void;
   withUiPlugins?: boolean;
   getHover?: FwmdEditorHost['getHover'];
   getCodeActions?: FwmdEditorHost['getCodeActions'];
@@ -275,6 +276,7 @@ export function createFwmdEditorState(
             isEditable: editableFn,
             subscribeEditable: options.subscribeEditable,
             getSerialized: options.getSerialized ?? (() => null),
+            onExitToRich: options.onExitCurrentToRich,
           }),
         ]
       : []),
@@ -320,6 +322,7 @@ export function createFwmdEditor(
   const doc = container.ownerDocument;
   let currentText = initialText;
   let lastEmittedText = initialText;
+  let pmText = initialText;
   let isEditable = host.editable !== false;
   let mode: EditorMode = host.mode ?? 'rich';
   let hostWs: Record<string, WritingSystemOverride> = { ...(host.writingSystems || {}) };
@@ -434,6 +437,7 @@ export function createFwmdEditor(
       mode,
       getEditorMode: () => mode,
       setEditorMode: (next) => editor.setMode(next),
+      onExitCurrentToRich: () => editor.setMode('rich'),
       withUiPlugins: true,
       getHover: host.getHover,
       getCodeActions: host.getCodeActions,
@@ -476,28 +480,12 @@ export function createFwmdEditor(
 
     clearFullSourceTimer();
     if (fullSourceHandle) {
-      const nextText = fullSourceHandle.getValue();
-      const wasDirty = fullSourceDirty;
+      flushFullSourceChange();
       fullSourceHandle.destroy();
       fullSourceHandle = null;
       fullSourceDirty = false;
-      view.dom.style.display = '';
-
-      if (wasDirty) {
-        flushFullSourceChange();
-        const parsed = parseFwmd(nextText);
-        if (!parsed.ok) {
-          reportError(parsed);
-        } else {
-          prevSerialize = parsed;
-          currentText = nextText;
-          lastEmittedText = nextText;
-          view.updateState(createEditorState(parsed.doc));
-        }
-      }
-    } else {
-      view.dom.style.display = '';
     }
+    view.dom.style.display = '';
   };
 
   const mountView = (parsed: ParsedDoc) => {
@@ -567,6 +555,7 @@ export function createFwmdEditor(
             prevSerialize = applyEditsData.parsed;
             currentText = applyEditsData.text;
             lastEmittedText = currentText;
+            pmText = currentText;
             version++;
             host.onChange?.({
               text: currentText,
@@ -578,6 +567,7 @@ export function createFwmdEditor(
             prevSerialize = serialized;
             currentText = serialized.markdown;
             lastEmittedText = currentText;
+            pmText = currentText;
             version++;
             host.onChange?.({
               text: serialized.markdown,
@@ -603,6 +593,13 @@ export function createFwmdEditor(
 
   const editor: FwmdEditor = {
     getText(): string {
+      if (!destroyed) {
+        if (mode === 'source' && fullSourceHandle) {
+          flushFullSourceChange();
+        } else if (mode === 'current' && view) {
+          commitCurrentSourceOnView(view, { preserveFocus: true });
+        }
+      }
       return currentText;
     },
 
@@ -627,11 +624,11 @@ export function createFwmdEditor(
       }
 
       prevSerialize = parsed;
+      pmText = text;
       version++;
+      view.updateState(createEditorState(parsed.doc));
       if (mode === 'source' && fullSourceHandle) {
         fullSourceHandle.setValue(text);
-      } else {
-        view.updateState(createEditorState(parsed.doc));
       }
     },
 
@@ -665,6 +662,39 @@ export function createFwmdEditor(
       }
       if (mode === 'current' && view && !commitCurrentSourceOnView(view)) {
         return;
+      }
+      if (mode === 'source' && fullSourceHandle) {
+        const nextText = fullSourceHandle.getValue();
+        const needsReparse = fullSourceDirty || nextText !== pmText;
+        flushFullSourceChange();
+        if (needsReparse) {
+          const parsed = parseFwmd(nextText);
+          if (!parsed.ok) {
+            reportError(parsed);
+            fullSourceHandle.textarea.focus();
+            if (view) syncToolbarOnView(view);
+            return;
+          }
+          clearErrorBanner();
+          fullSourceHandle.destroy();
+          fullSourceHandle = null;
+          fullSourceDirty = false;
+          prevSerialize = parsed;
+          currentText = nextText;
+          lastEmittedText = nextText;
+          pmText = nextText;
+          mode = nextMode;
+          syncWrapperClasses();
+          if (view) {
+            view.dom.style.display = '';
+            view.updateState(createEditorState(parsed.doc));
+            view.dispatch(view.state.tr.setMeta(setCurrentSourceModeMeta, nextMode));
+            view.focus();
+            syncToolbarOnView(view);
+          }
+          host.onModeChange?.(mode);
+          return;
+        }
       }
       const prevMode = mode;
       mode = nextMode;

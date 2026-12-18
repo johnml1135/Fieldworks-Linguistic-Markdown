@@ -550,3 +550,190 @@ test('read-only (editable: false): toolbar and gloss Source toggles hidden, inli
     await close();
   }
 });
+
+test('regressions: Source flush & merge conflict guard, Current flushRequest/Escape/same-length undo, bubble menu, Link focus/anchor, ResizeObserver', { skip: skipReason }, async () => {
+  const { page, close } = await openPage(browserWsUrl, editUrl, 1120, 820);
+  try {
+    // 1. Source mode: immediate edit -> switch to Rich emits onChange before 150ms debounce; merge conflict stays in Source mode
+    const sourceRes = await page.eval(`
+      ${HELPERS}
+      const clickMode = async (label) => {
+        const b = [...document.querySelectorAll('.fwmd-toolbar button')].find((x) => x.innerText?.trim() === label);
+        b.click();
+        await wait(30);
+      };
+      const editCountBefore = window.__sent.filter((m) => m.type === 'change').length;
+      await clickMode('Source');
+      const fullSrc = document.querySelector('.fwmd-full-source');
+      fullSrc.value = fullSrc.value.replace('Geometry Test', 'Immediate source edit');
+      fullSrc.dispatchEvent(new Event('input', { bubbles: true }));
+      // Immediately click Rich before 150ms timer
+      await clickMode('Rich');
+      const afterImmediateEdits = window.__sent.filter((m) => m.type === 'change');
+      const lastEdit = afterImmediateEdits[afterImmediateEdits.length - 1];
+      const headingNow = document.querySelector('.fwmd-pm h2')?.textContent || '';
+
+      // Now enter merge conflict in Source mode and try switching to Rich
+      await clickMode('Source');
+      const fullSrc2 = document.querySelector('.fwmd-full-source');
+      const conflictText = fullSrc2.value + '\\n<<<<<<< HEAD\\na\\n=======\\nb\\n>>>>>>> branch\\n';
+      fullSrc2.value = conflictText;
+      fullSrc2.dispatchEvent(new Event('input', { bubbles: true }));
+      await clickMode('Rich');
+      const stayedInSource = document.querySelector('.fwmd-editor').getAttribute('data-fwmd-mode') === 'source';
+      const sourceStillVisible = isVisible(document.querySelector('.fwmd-full-source'));
+      const pmStillHidden = !isVisible(document.querySelector('.fwmd-pm'));
+
+      // Fix conflict and switch back to Rich
+      const fullSrc3 = document.querySelector('.fwmd-full-source');
+      fullSrc3.value = fullSrc3.value.replace(/<<<<<<< HEAD[\\s\\S]*>>>>>>> branch\\n?/, 'Resolved paragraph.\\n');
+      fullSrc3.dispatchEvent(new Event('input', { bubbles: true }));
+      await clickMode('Rich');
+      const recoveredMode = document.querySelector('.fwmd-editor').getAttribute('data-fwmd-mode');
+      return {
+        emittedCountDelta: afterImmediateEdits.length - editCountBefore,
+        lastEditHasText: Boolean(lastEdit && JSON.stringify(lastEdit).includes('Immediate source edit')),
+        headingNow,
+        stayedInSource,
+        sourceStillVisible,
+        pmStillHidden,
+        recoveredMode,
+      };
+    `);
+    assert.ok(sourceRes.emittedCountDelta >= 1, 'Source mode must flush onChange immediately on mode switch');
+    assert.equal(sourceRes.lastEditHasText, true, 'flushed onChange must include immediate Source edit');
+    assert.equal(sourceRes.headingNow, 'Immediate source edit', 'Rich view must update from flushed Source edit');
+    assert.equal(sourceRes.stayedInSource, true, 'merge conflict must keep editor in Source mode');
+    assert.equal(sourceRes.sourceStillVisible, true, 'merge conflict must keep full-source textarea mounted');
+    assert.equal(sourceRes.pmStillHidden, true, 'merge conflict must not unhide stale ProseMirror DOM');
+    assert.equal(sourceRes.recoveredMode, 'rich', 'fixing conflict must allow switching back to Rich');
+
+    // 2. Current mode: bubble menu hidden, flushRequest commits uncommitted edit without losing focus, Escape exits to Rich
+    const currentRes = await page.eval(`
+      ${HELPERS}
+      const clickMode = async (label) => {
+        const b = [...document.querySelectorAll('.fwmd-toolbar button')].find((x) => x.innerText?.trim() === label);
+        b.click();
+        await wait(40);
+      };
+      // Click into Resolved paragraph
+      const paras = [...document.querySelectorAll('.fwmd-pm p')];
+      const targetP = paras.find((p) => p.textContent.includes('Resolved paragraph')) || paras[0];
+      const range = document.createRange();
+      range.selectNodeContents(targetP);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      await wait(40);
+      const bubbleInRich = isVisible(document.querySelector('.fwmd-bubble-menu'));
+
+      await clickMode('Current');
+      await wait(40);
+      const bubbleInCurrent = isVisible(document.querySelector('.fwmd-bubble-menu'));
+
+      const inp = document.querySelector('.fwmd-current-source-input');
+      inp.focus();
+      inp.value = 'Edited live without blur.';
+      inp.setSelectionRange(6, 6);
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+
+      // Simulate Ctrl+S flushRequest from VS Code
+      window.postMessage({ type: 'flushRequest', id: 99 }, '*');
+      await wait(30);
+      const flushMsg = window.__sent.find((m) => m.type === 'flushDone' && m.id === 99);
+      const activeIsStillTextarea = document.activeElement?.classList?.contains('fwmd-current-source-input');
+      const caretAfterFlush = document.activeElement?.selectionStart;
+
+      // Press Escape -> should exit Current back to Rich and focus .fwmd-pm
+      const activeInp = document.activeElement;
+      activeInp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await wait(40);
+      const modeAfterEsc = document.querySelector('.fwmd-editor').getAttribute('data-fwmd-mode');
+      const cardGone = !document.querySelector('.fwmd-current-source-card');
+      const pmFocused = document.activeElement?.classList?.contains('fwmd-pm') || document.querySelector('.fwmd-pm').contains(document.activeElement);
+      return {
+        bubbleInRich,
+        bubbleInCurrent,
+        flushTextHasEdit: Boolean(flushMsg && flushMsg.text.includes('Edited live without blur.')),
+        activeIsStillTextarea,
+        caretAfterFlush,
+        modeAfterEsc,
+        cardGone,
+        pmFocused,
+      };
+    `);
+    assert.equal(currentRes.bubbleInCurrent, false, 'bubble menu must stay hidden in Current mode');
+    assert.equal(currentRes.flushTextHasEdit, true, 'flushRequest in Current mode must commit live textarea text');
+    assert.equal(currentRes.activeIsStillTextarea, true, 'flushRequest must preserve focus in Current textarea');
+    assert.equal(currentRes.caretAfterFlush, 6, 'flushRequest must preserve caret position in Current textarea');
+    assert.equal(currentRes.modeAfterEsc, 'rich', 'Escape in Current mode must switch back to Rich');
+    assert.equal(currentRes.cardGone, true, 'Escape in Current mode must remove Current widget');
+    assert.equal(currentRes.pmFocused, true, 'Escape in Current mode must focus visible ProseMirror editor');
+
+    // 3. Alt+/ -> Link when Aa row is collapsed: Link input keeps focus and popover is anchored (top > 20)
+    const linkRes = await page.eval(`
+      ${HELPERS}
+      const formatRow = document.querySelector('.fwmd-toolbar-format-row');
+      const aaCollapsed = formatRow?.hidden === true;
+      const searchBtn = [...document.querySelectorAll('.fwmd-toolbar button')].find((b) => b.textContent?.includes('Menus'));
+      searchBtn.click();
+      await wait(40);
+      const searchInput = document.querySelector('.fwmd-menu-search-input');
+      searchInput.value = 'Link';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await wait(30);
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await wait(40);
+      const pop = document.querySelector('.fwmd-link-popover');
+      const linkInput = pop?.querySelector('.fwmd-link-input');
+      const popVisible = isVisible(pop);
+      const pr = pop ? rect(pop) : { left: 0, top: 0 };
+      const focusedLinkInput = document.activeElement === linkInput;
+      linkInput?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      return { aaCollapsed, popVisible, focusedLinkInput, top: pr.top, left: pr.left };
+    `);
+    assert.equal(linkRes.aaCollapsed, true, 'Aa row should start collapsed');
+    assert.equal(linkRes.popVisible, true, 'Alt+/ Link should open link popover');
+    assert.equal(linkRes.focusedLinkInput, true, 'Alt+/ menu search must not steal focus from link input');
+    assert.ok(linkRes.top > 20, `Link popover should anchor visibly below toolbar, got top=${linkRes.top}`);
+
+    // 4. Auto-sized highlighted textarea ResizeObserver adjusts height when viewport narrows
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1120,
+      height: 820,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    const wideH = await page.eval(`
+      ${HELPERS}
+      const clickMode = async (label) => {
+        const b = [...document.querySelectorAll('.fwmd-toolbar button')].find((x) => x.innerText?.trim() === label);
+        b.click();
+        await wait(40);
+      };
+      await clickMode('Current');
+      const inp = document.querySelector('.fwmd-current-source-input');
+      inp.value = 'Long line for wrapping test '.repeat(12).trim();
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      await wait(40);
+      return inp.clientHeight;
+    `);
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 820,
+      deviceScaleFactor: 1,
+      mobile: true,
+    });
+    const narrowDims = await page.eval(`
+      ${HELPERS}
+      await wait(120);
+      const inp = document.querySelector('.fwmd-current-source-input');
+      return { clientHeight: inp.clientHeight, scrollHeight: inp.scrollHeight };
+    `);
+    assert.ok(narrowDims.clientHeight > wideH, `expected Current textarea height to grow on narrow resize (${wideH} -> ${narrowDims.clientHeight})`);
+    assert.ok(narrowDims.scrollHeight <= narrowDims.clientHeight + 4, `expected no clipped wrapped lines (scrollHeight=${narrowDims.scrollHeight}, clientHeight=${narrowDims.clientHeight})`);
+  } finally {
+    await close();
+  }
+});

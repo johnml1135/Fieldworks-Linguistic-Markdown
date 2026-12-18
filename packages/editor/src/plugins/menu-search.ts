@@ -59,8 +59,18 @@ export function createMenuSearchController(options: {
     const chosen = filtered[selectedIndex] ?? filtered[0];
     if (!chosen) return;
     close(false);
+    const prevActive = doc.activeElement;
     chosen.run();
-    view.focus();
+    const nextActive = doc.activeElement;
+    const openedPopover = doc.querySelector('.fwmd-link-popover') !== null;
+    const movedFocusOutsidePm =
+      Boolean(nextActive) &&
+      nextActive !== prevActive &&
+      nextActive !== doc.body &&
+      !view.dom.contains(nextActive);
+    if (!openedPopover && !movedFocusOutsidePm) {
+      view.focus();
+    }
   };
 
   const renderList = () => {

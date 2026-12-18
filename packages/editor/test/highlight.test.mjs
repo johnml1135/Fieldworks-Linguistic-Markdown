@@ -82,3 +82,17 @@ test('highlightYaml & highlightGlossBody preserve CRLF and exact lengths', () =>
   assert.equal(stripHighlightTags(glossHtml), gloss);
   assert.ok(glossHtml.includes('fwmd-syn-tier'));
 });
+
+test('highlightFwmd & highlightYaml highlight YAML front matter even with a leading UTF-8 BOM', () => {
+  const bomDoc = '\uFEFF---\nfwmd: 1\nvernacular: ta\n---\n\n# Heading';
+  const fwmdHtml = highlightFwmd(bomDoc);
+  assert.equal(stripHighlightTags(fwmdHtml), bomDoc);
+  assert.ok(fwmdHtml.includes('<span class="fwmd-syn-fence">---</span>'));
+  assert.ok(fwmdHtml.includes('<span class="fwmd-syn-key">fwmd</span>'));
+  assert.ok(fwmdHtml.includes('<span class="fwmd-syn-heading"># Heading</span>'));
+
+  const bomYaml = '\uFEFF---\nfwmd: 1\n---';
+  const yamlHtml = highlightYaml(bomYaml);
+  assert.equal(stripHighlightTags(yamlHtml), bomYaml);
+  assert.ok(yamlHtml.includes('<span class="fwmd-syn-fence">---</span>'));
+});

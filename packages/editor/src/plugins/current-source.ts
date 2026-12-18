@@ -27,13 +27,34 @@ export interface CurrentSourceState {
 export const currentSourcePluginKey = new PluginKey<CurrentSourceState>('fwmd-current-source');
 export const setCurrentSourceModeMeta = 'fwmd-set-current-source-mode';
 
+interface FocusSnapshot {
+  selectionStart: number | null;
+  selectionEnd: number | null;
+  selectionDirection: 'forward' | 'backward' | 'none' | null;
+  scrollTop: number;
+}
+
 interface ActiveWidgetController {
-  commit: () => boolean;
+  commit: (preserveFocus?: boolean) => boolean;
+  restoreFocus: (snapshot: FocusSnapshot) => void;
   setEditable: (editable: boolean) => void;
   destroy: () => void;
 }
 
 const activeWidgets = new WeakMap<EditorView, ActiveWidgetController>();
+const widgetDestroyers = new WeakMap<Node, () => void>();
+
+function hashBlockText(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 5381;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 = Math.imul(h2, 33) ^ c;
+  }
+  return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}
 
 /**
  * Returns the top-level body block (ignoring `front_matter`) containing the selection.
@@ -74,10 +95,13 @@ export function getActiveTopLevelBlock(state: EditorState): ActiveTopLevelBlock 
   return null;
 }
 
-export function commitCurrentSourceOnView(view: EditorView): boolean {
+export function commitCurrentSourceOnView(
+  view: EditorView,
+  options: { preserveFocus?: boolean } = {},
+): boolean {
   const ctrl = activeWidgets.get(view);
   if (!ctrl) return true;
-  return ctrl.commit();
+  return ctrl.commit(options.preserveFocus ?? false);
 }
 
 function getBlockMarkdown(node: PmNode, serialized: SerializePrev | null): string {
@@ -103,6 +127,7 @@ export interface CurrentSourcePluginOptions {
   isEditable: () => boolean;
   subscribeEditable?: (cb: () => void) => () => void;
   getSerialized: () => SerializePrev | null;
+  onExitToRich?: () => void;
 }
 
 export function currentSourcePlugin(
@@ -168,7 +193,16 @@ export function currentSourcePlugin(
 
             let committed = false;
 
-            const commit = (): boolean => {
+            const exitToRich = () => {
+              if (options.onExitToRich) {
+                options.onExitToRich();
+              } else {
+                view.dispatch(view.state.tr.setMeta(setCurrentSourceModeMeta, 'rich'));
+                view.focus();
+              }
+            };
+
+            const commit = (preserveFocus = false): boolean => {
               if (committed) return true;
               const nextRaw = hlHandle.getValue();
               if (nextRaw === initialRaw) {
@@ -194,6 +228,16 @@ export function currentSourcePlugin(
                 return false;
               }
 
+              const savedFocus: FocusSnapshot | null =
+                preserveFocus && doc.activeElement === hlHandle.textarea
+                  ? {
+                      selectionStart: hlHandle.textarea.selectionStart,
+                      selectionEnd: hlHandle.textarea.selectionEnd,
+                      selectionDirection: hlHandle.textarea.selectionDirection,
+                      scrollTop: hlHandle.textarea.scrollTop,
+                    }
+                  : null;
+
               errorEl.hidden = true;
               committed = true;
 
@@ -207,9 +251,15 @@ export function currentSourcePlugin(
                 currentPos + currentNode.nodeSize,
                 blocks,
               );
-              const targetPos = Math.min(currentPos + 1, tr.doc.content.size);
-              tr = tr.setSelection(Selection.near(tr.doc.resolve(targetPos)));
+              const nextSel = blocks[0].isAtom
+                ? NodeSelection.create(tr.doc, currentPos)
+                : Selection.near(tr.doc.resolve(Math.min(currentPos + 1, tr.doc.content.size)));
+              tr = tr.setSelection(nextSel);
               view.dispatch(tr);
+
+              if (savedFocus) {
+                activeWidgets.get(view)?.restoreFocus(savedFocus);
+              }
               return true;
             };
 
@@ -225,20 +275,20 @@ export function currentSourcePlugin(
                 errorEl.hidden = true;
               },
               onBlur() {
-                commit();
+                commit(false);
               },
               onKeyDown(e) {
                 if (e.key === 'Escape') {
                   e.preventDefault();
                   e.stopPropagation();
-                  if (commit()) {
-                    view.focus();
+                  if (commit(false)) {
+                    exitToRich();
                   }
                 } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                   e.preventDefault();
                   e.stopPropagation();
-                  if (commit()) {
-                    view.focus();
+                  if (commit(false)) {
+                    exitToRich();
                   }
                 }
               },
@@ -251,6 +301,19 @@ export function currentSourcePlugin(
 
             const ctrl: ActiveWidgetController = {
               commit,
+              restoreFocus(snapshot) {
+                hlHandle.textarea.focus();
+                if (snapshot.selectionStart !== null && snapshot.selectionEnd !== null) {
+                  hlHandle.textarea.setSelectionRange(
+                    snapshot.selectionStart,
+                    snapshot.selectionEnd,
+                    snapshot.selectionDirection ?? undefined,
+                  );
+                }
+                hlHandle.textarea.scrollTop = snapshot.scrollTop;
+                hlHandle.autoSize();
+                hlHandle.syncScroll();
+              },
               setEditable(editable) {
                 hlHandle.setReadOnly(!editable);
               },
@@ -262,13 +325,14 @@ export function currentSourcePlugin(
               },
             };
             activeWidgets.set(view, ctrl);
+            widgetDestroyers.set(card, () => ctrl.destroy());
 
             setTimeout(() => hlHandle.autoSize(), 0);
             return card;
           },
           {
             side: -1,
-            key: `fwmd-cs-${index}-${initialRaw.length}`,
+            key: `fwmd-cs-${index}-${initialRaw.length}-${hashBlockText(initialRaw)}`,
             stopEvent(event) {
               if (
                 event.type === 'keydown' &&
@@ -282,7 +346,11 @@ export function currentSourcePlugin(
             },
             ignoreMutation: () => true,
             destroy(dom) {
-              void dom;
+              const destroyWidget = widgetDestroyers.get(dom);
+              if (destroyWidget) {
+                widgetDestroyers.delete(dom);
+                destroyWidget();
+              }
             },
           },
         );

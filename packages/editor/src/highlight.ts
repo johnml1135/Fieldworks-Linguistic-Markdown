@@ -125,9 +125,13 @@ function highlightFlowMap(raw: string): string {
 }
 
 function highlightYamlLine(line: string): string {
-  if (/^(?:---|\.\.\.)[ \t]*$/.test(line)) {
-    const m = /^(---|\.\.\.)([ \t]*)$/.exec(line)!;
-    return span('fwmd-syn-fence', m[1]) + escapeHtml(m[2]);
+  const fenceMatch = /^(\uFEFF?)(---|\.\.\.)([ \t]*)$/.exec(line);
+  if (fenceMatch) {
+    return (
+      escapeHtml(fenceMatch[1]) +
+      span('fwmd-syn-fence', fenceMatch[2]) +
+      escapeHtml(fenceMatch[3])
+    );
   }
   const commentOnly = /^([ \t]*)(#.*)$/.exec(line);
   if (commentOnly) {
@@ -419,9 +423,9 @@ export function highlightFwmd(src: string): string {
   const lines = splitLinesPreservingCr(src);
   const out: string[] = [];
 
-  // Detect optional YAML front matter at top of document
+  // Detect optional YAML front matter at top of document (including optional UTF-8 BOM)
   let yamlEndLine = -1;
-  if (lines.length >= 2 && /^---[ \t]*$/.test(lines[0].line)) {
+  if (lines.length >= 2 && /^\uFEFF?---[ \t]*$/.test(lines[0].line)) {
     for (let j = 1; j < lines.length; j++) {
       if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[j].line)) {
         yamlEndLine = j;

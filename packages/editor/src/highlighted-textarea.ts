@@ -102,6 +102,20 @@ export function createHighlightedTextarea(
   if (options.onBlur) textarea.addEventListener('blur', handleBlur);
   if (options.onFocus) textarea.addEventListener('focus', handleFocus);
 
+  let resizeObserver: ResizeObserver | null = null;
+  if (autoResize && typeof ResizeObserver === 'function') {
+    let lastWidth = -1;
+    resizeObserver = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect?.width ?? wrapper.clientWidth ?? 0;
+      if (w > 0 && w !== lastWidth) {
+        lastWidth = w;
+        autoSize();
+        syncScroll();
+      }
+    });
+    resizeObserver.observe(wrapper);
+  }
+
   return {
     wrapper,
     textarea,
@@ -123,6 +137,8 @@ export function createHighlightedTextarea(
     syncScroll,
     autoSize,
     destroy() {
+      resizeObserver?.disconnect();
+      resizeObserver = null;
       textarea.removeEventListener('input', handleInput);
       textarea.removeEventListener('scroll', handleScroll);
       if (options.onKeyDown) textarea.removeEventListener('keydown', handleKeyDown);

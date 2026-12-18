@@ -1013,7 +1013,15 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
               syncState(editorView);
             },
             openLink: () => {
-              linkPopover = openLinkPopover({ view: editorView, anchorEl: linkBtn });
+              const linkRect = linkBtn.getBoundingClientRect();
+              const aaRect = aaBtn.getBoundingClientRect();
+              const anchorEl =
+                linkRect.width > 0 || linkRect.height > 0
+                  ? linkBtn
+                  : aaRect.width > 0 || aaRect.height > 0
+                    ? aaBtn
+                    : toolbarEl;
+              linkPopover = openLinkPopover({ view: editorView, anchorEl });
             },
           }),
         });

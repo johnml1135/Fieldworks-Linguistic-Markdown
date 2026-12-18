@@ -136,15 +136,19 @@ export function openLinkPopover(options: {
   };
 
   doc.body.appendChild(pop);
-  const anchor = anchorEl
+  const anchorFromEl = anchorEl
     ? (() => {
         const r = anchorEl.getBoundingClientRect();
-        return { left: r.left, bottom: r.bottom };
+        return r.width > 0 || r.height > 0 ? { left: r.left, bottom: r.bottom } : null;
       })()
-    : coords ?? (() => {
-        const c = view.coordsAtPos(view.state.selection.from);
-        return { left: c.left, bottom: c.bottom };
-      })();
+    : null;
+  const anchor =
+    anchorFromEl ??
+    coords ??
+    (() => {
+      const c = view.coordsAtPos(view.state.selection.from);
+      return { left: c.left, bottom: c.bottom };
+    })();
   positionPopover(pop, anchor, doc);
 
   doc.addEventListener('mousedown', onDocMouseDown);

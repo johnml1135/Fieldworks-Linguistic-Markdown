@@ -547,3 +547,43 @@ test('fenced_div decorations emit semantic Option B classes and data-fwmd-label'
   assert.ok(divAttrs[4].class.includes('fwmd-div-example'));
   assert.equal(divAttrs[4]['data-fwmd-label'], undefined);
 });
+
+test('current-source plugin: same-length edits produce distinct widget keys and expose destroy hook', () => {
+  const src1 = '---\nfwmd: 1\n---\n\nfoo';
+  const parsed1 = parseFwmd(src1);
+  assert.equal(parsed1.ok, true);
+  if (!parsed1.ok) return;
+
+  let activeSerialized = parsed1;
+  const plugin = currentSourcePlugin({
+    initialMode: 'current',
+    isEditable: () => true,
+    getSerialized: () => activeSerialized,
+  });
+
+  let state = createFwmdEditorState(parsed1.doc);
+  state = state.reconfigure({ plugins: [...state.plugins, plugin] });
+  const decos1 = plugin.props.decorations.call(plugin, state);
+  const w1 = decos1.find().find((d) => d.spec?.key);
+  assert.ok(w1, 'expected widget decoration for foo');
+  assert.equal(typeof w1.type.spec.destroy, 'function', 'widget must wire destroy callback');
+
+  // Same-length replacement 'foo' -> 'bar'
+  const src2 = '---\nfwmd: 1\n---\n\nbar';
+  const parsed2 = parseFwmd(src2);
+  assert.equal(parsed2.ok, true);
+  if (!parsed2.ok) return;
+
+  const pPos = 1; // after front_matter (nodeSize 1)
+  const tr = state.tr.replaceWith(
+    pPos,
+    pPos + state.doc.child(1).nodeSize,
+    parsed2.doc.child(1),
+  );
+  activeSerialized = parsed2;
+  state = state.apply(tr);
+  const decos2 = plugin.props.decorations.call(plugin, state);
+  const w2 = decos2.find().find((d) => d.spec?.key);
+  assert.ok(w2, 'expected widget decoration for bar');
+  assert.notEqual(w1.spec.key, w2.spec.key, 'same-length edits must produce distinct widget keys');
+});
