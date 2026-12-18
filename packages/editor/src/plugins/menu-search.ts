@@ -5,6 +5,7 @@ import {
   type MenuAction,
   type MenuActionContext,
 } from './menu-actions.js';
+import { formatShortcut } from './shortcut.js';
 
 export interface MenuSearchController {
   open(anchorEl?: HTMLElement): void;
@@ -108,7 +109,7 @@ export function createMenuSearchController(options: {
       if (action.shortcut) {
         const kbd = doc.createElement('kbd');
         kbd.className = 'fwmd-menu-search-kbd';
-        kbd.textContent = action.shortcut;
+        kbd.textContent = formatShortcut(action.shortcut);
         row.appendChild(kbd);
       }
 

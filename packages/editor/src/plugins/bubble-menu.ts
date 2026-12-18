@@ -12,6 +12,7 @@ import {
 import type { EditorMode, WritingSystemOverride } from '../host.js';
 import { fwmdSchema } from '../schema.js';
 import { type LinkPopoverHandle, openLinkPopover } from './link-popover.js';
+import { formatShortcut } from './shortcut.js';
 import { isSlashMenuOpen } from './slash-menu.js';
 import { getActiveWritingSystemFromState } from './ws-decorations.js';
 import { buildWsPickerDropdownContent, positionDropdown } from './ws-picker.js';
@@ -86,14 +87,14 @@ export function bubbleMenuPlugin(options: BubbleMenuPluginOptions): Plugin {
         return btn;
       };
 
-      const boldBtn = makeBtn('B', 'Bold (Mod+B)', 'fwmd-tb-bold', () => runCmd(toggleBold()));
-      const italicBtn = makeBtn('I', 'Italic (Mod+I)', 'fwmd-tb-italic', () =>
+      const boldBtn = makeBtn('B', formatShortcut('Bold (Mod+B)'), 'fwmd-tb-bold', () => runCmd(toggleBold()));
+      const italicBtn = makeBtn('I', formatShortcut('Italic (Mod+I)'), 'fwmd-tb-italic', () =>
         runCmd(toggleItalic()),
       );
-      const strikeBtn = makeBtn('S', 'Strikethrough (Mod+Shift+X)', 'fwmd-tb-strike', () =>
+      const strikeBtn = makeBtn('S', formatShortcut('Strikethrough (Mod+Shift+X)'), 'fwmd-tb-strike', () =>
         runCmd(toggleStrike()),
       );
-      const codeBtn = makeBtn('</>', 'Inline code (Mod+`)', 'fwmd-tb-mono', () =>
+      const codeBtn = makeBtn('</>', formatShortcut('Inline code (Mod+`)'), 'fwmd-tb-mono', () =>
         runCmd(toggleCode()),
       );
       const linkBtn = makeBtn('Link', 'Link', undefined, (btn) => {

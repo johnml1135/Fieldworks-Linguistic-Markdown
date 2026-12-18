@@ -38,6 +38,7 @@ import { fwmdSchema } from '../schema.js';
 import { getMetaDefaults } from '../ws-resolve.js';
 import { type LinkPopoverHandle, openLinkPopover } from './link-popover.js';
 import { createMenuSearchController, type MenuSearchController } from './menu-search.js';
+import { formatShortcut } from './shortcut.js';
 import {
   getActiveWritingSystemFromState,
   getMetaFromState,
@@ -158,6 +159,17 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       formatRow.className = 'fwmd-toolbar-format-row';
       formatRow.hidden = true;
 
+      const formatInlineGroup = doc.createElement('div');
+      formatInlineGroup.className = 'fwmd-toolbar-format-inline';
+      const narrowToolsRow = doc.createElement('div');
+      narrowToolsRow.className = 'fwmd-toolbar-narrow-tools';
+      narrowToolsRow.hidden = true;
+
+      formatRow.appendChild(formatInlineGroup);
+      if (!isCompact) {
+        formatRow.appendChild(narrowToolsRow);
+      }
+
       const metaDrawer = doc.createElement('div');
       metaDrawer.className = 'fwmd-toolbar-meta-drawer';
       metaDrawer.hidden = true;
@@ -192,7 +204,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       };
 
       const makeBtn = (opts: {
-        label: string;
+        label?: string;
         title: string;
         ariaLabel: string;
         className?: string;
@@ -201,8 +213,8 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         const btn = doc.createElement('button');
         btn.type = 'button';
         btn.className = opts.className ? `fwmd-tb-btn ${opts.className}` : 'fwmd-tb-btn';
-        btn.textContent = opts.label;
-        btn.title = opts.title;
+        if (opts.label !== undefined) btn.textContent = opts.label;
+        btn.title = formatShortcut(opts.title);
         btn.setAttribute('aria-label', opts.ariaLabel);
         btn.addEventListener('mousedown', (e) => e.preventDefault());
         btn.addEventListener('click', (e) => {
@@ -213,9 +225,9 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         return btn;
       };
 
-      const makeSep = () => {
+      const makeSep = (desktopOnly = false) => {
         const sep = doc.createElement('span');
-        sep.className = 'fwmd-tb-sep';
+        sep.className = desktopOnly ? 'fwmd-tb-sep fwmd-tb-desktop-only' : 'fwmd-tb-sep';
         sep.setAttribute('aria-hidden', 'true');
         return sep;
       };
@@ -235,7 +247,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         if (shortcut) {
           const sSpan = doc.createElement('span');
           sSpan.className = 'fwmd-dropdown-meta';
-          sSpan.textContent = shortcut;
+          sSpan.textContent = formatShortcut(shortcut);
           item.appendChild(sSpan);
         }
         item.addEventListener('mousedown', (e) => e.preventDefault());
@@ -382,6 +394,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         searchBtn.setAttribute('aria-label', 'Search menus');
         searchBtn.appendChild(createSearchIconSvg(doc));
         const lbl = doc.createElement('span');
+        lbl.className = 'fwmd-menus-label';
         lbl.textContent = 'Menus';
         const kbd = doc.createElement('kbd');
         kbd.className = 'fwmd-kbd';
@@ -403,6 +416,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         label: '↶',
         title: 'Undo (Mod+Z)',
         ariaLabel: 'Undo',
+        className: 'fwmd-tb-desktop-only',
         onClick: () => runCmd(undo),
       });
 
@@ -410,6 +424,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         label: '↷',
         title: 'Redo (Mod+Y)',
         ariaLabel: 'Redo',
+        className: 'fwmd-tb-desktop-only',
         onClick: () => runCmd(redo),
       });
 
@@ -431,7 +446,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
             label: 'Paragraph ▾',
             title: 'Block type',
             ariaLabel: 'Block type',
-            className: 'fwmd-tb-dropdown-btn',
+            className: 'fwmd-tb-dropdown-btn fwmd-tb-desktop-only',
             onClick: (btn) => openBlockMenu(btn),
           })
         : null;
@@ -451,19 +466,29 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       });
 
       const langBtn = makeBtn({
-        label: 'Lang ▾',
         title: 'Choose writing system language',
         ariaLabel: 'Language writing system',
         className: 'fwmd-tb-dropdown-btn',
         onClick: (btn) => openWsMenu(btn),
       });
+      const langLongSpan = doc.createElement('span');
+      langLongSpan.className = 'fwmd-label-full';
+      langLongSpan.textContent = 'Lang';
+      const langShortSpan = doc.createElement('span');
+      langShortSpan.className = 'fwmd-label-short';
+      langShortSpan.textContent = '🌐';
+      const langCaretSpan = doc.createElement('span');
+      langCaretSpan.textContent = ' ▾';
+      langBtn.appendChild(langLongSpan);
+      langBtn.appendChild(langShortSpan);
+      langBtn.appendChild(langCaretSpan);
 
       const tableBtn = !isCompact
         ? makeBtn({
             label: 'Table ▾',
             title: 'Table commands',
             ariaLabel: 'Table',
-            className: 'fwmd-tb-dropdown-btn',
+            className: 'fwmd-tb-dropdown-btn fwmd-tb-desktop-only',
             onClick: (btn) => openTableMenu(btn),
           })
         : null;
@@ -472,6 +497,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         label: 'Gloss',
         title: 'Insert interlinear gloss (Mod+Shift+G)',
         ariaLabel: 'Insert interlinear gloss',
+        className: isCompact ? undefined : 'fwmd-tb-desktop-only',
         onClick: () => runCmd(insertGlossExample()),
       });
 
@@ -480,7 +506,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
             label: 'Section ▾',
             title: 'Insert example group or language section',
             ariaLabel: 'Section',
-            className: 'fwmd-tb-dropdown-btn',
+            className: 'fwmd-tb-dropdown-btn fwmd-tb-desktop-only',
             onClick: (btn) => openSectionMenu(btn),
           })
         : null;
@@ -546,7 +572,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
 
       const quoteBtn = !isCompact
         ? makeBtn({
-            label: '❞',
+            label: '❝',
             title: 'Blockquote',
             ariaLabel: 'Blockquote',
             onClick: () => runCmd(toggleBlockquote()),
@@ -577,14 +603,30 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       modePill.setAttribute('role', 'radiogroup');
       modePill.setAttribute('aria-label', 'Editor view mode');
 
-      const makeModeBtn = (mode: EditorMode, label: string, title: string): HTMLButtonElement => {
+      const makeModeBtn = (
+        mode: EditorMode,
+        fullLabel: string,
+        shortLabel: string,
+        title: string,
+      ): HTMLButtonElement => {
         const btn = doc.createElement('button');
         btn.type = 'button';
         btn.className = 'fwmd-mode-btn';
         btn.setAttribute('role', 'radio');
         btn.setAttribute('aria-checked', 'false');
-        btn.textContent = label;
         btn.title = title;
+        if (fullLabel === shortLabel) {
+          btn.textContent = fullLabel;
+        } else {
+          const full = doc.createElement('span');
+          full.className = 'fwmd-label-full';
+          full.textContent = fullLabel;
+          const short = doc.createElement('span');
+          short.className = 'fwmd-label-short';
+          short.textContent = shortLabel;
+          btn.appendChild(full);
+          btn.appendChild(short);
+        }
         btn.addEventListener('mousedown', (e) => e.preventDefault());
         btn.addEventListener('click', (e) => {
           e.preventDefault();
@@ -595,9 +637,14 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         return btn;
       };
 
-      const richBtn = makeModeBtn('rich', 'Rich', 'WYSIWYG everywhere');
-      const currentBtn = makeModeBtn('current', 'Current', 'Show Markdown for the active paragraph');
-      const sourceBtn = makeModeBtn('source', 'Source', 'Edit full Markdown source');
+      const richBtn = makeModeBtn('rich', 'Rich', 'Rich', 'WYSIWYG everywhere');
+      const currentBtn = makeModeBtn(
+        'current',
+        'Current',
+        'Cur',
+        'Show Markdown for the active paragraph',
+      );
+      const sourceBtn = makeModeBtn('source', 'Source', 'Src', 'Edit full Markdown source');
       modePill.appendChild(richBtn);
       modePill.appendChild(currentBtn);
       modePill.appendChild(sourceBtn);
@@ -673,6 +720,48 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       metaDrawer.appendChild(metaHeader);
       metaDrawer.appendChild(metaTextarea);
 
+      // Desktop slots for responsive relocation (no duplicated button instances)
+      const desktopHistorySlot = doc.createElement('span');
+      desktopHistorySlot.className = 'fwmd-tb-slot';
+      const desktopBlockSlot = doc.createElement('span');
+      desktopBlockSlot.className = 'fwmd-tb-slot';
+      const desktopInsertSlot = doc.createElement('span');
+      desktopInsertSlot.className = 'fwmd-tb-slot';
+
+      const narrowSep1 = makeSep(false);
+      const narrowSep2 = makeSep(false);
+      let isNarrowLayout = false;
+
+      const applyResponsivePlacement = (narrow: boolean) => {
+        if (isCompact) return;
+        if (narrow === isNarrowLayout) return;
+        isNarrowLayout = narrow;
+        if (narrow) {
+          narrowToolsRow.textContent = '';
+          narrowToolsRow.appendChild(undoBtn);
+          narrowToolsRow.appendChild(redoBtn);
+          if (blockBtn) {
+            narrowToolsRow.appendChild(narrowSep1);
+            narrowToolsRow.appendChild(blockBtn);
+          }
+          if (tableBtn || glossBtn || sectionBtn) {
+            narrowToolsRow.appendChild(narrowSep2);
+            if (tableBtn) narrowToolsRow.appendChild(tableBtn);
+            narrowToolsRow.appendChild(glossBtn);
+            if (sectionBtn) narrowToolsRow.appendChild(sectionBtn);
+          }
+          narrowToolsRow.hidden = false;
+        } else {
+          narrowToolsRow.hidden = true;
+          desktopHistorySlot.appendChild(undoBtn);
+          desktopHistorySlot.appendChild(redoBtn);
+          if (blockBtn) desktopBlockSlot.appendChild(blockBtn);
+          if (tableBtn) desktopInsertSlot.appendChild(tableBtn);
+          desktopInsertSlot.appendChild(glossBtn);
+          if (sectionBtn) desktopInsertSlot.appendChild(sectionBtn);
+        }
+      };
+
       // Assemble primary & secondary rows
       if (isCompact) {
         leftGroup.appendChild(aaBtn);
@@ -686,53 +775,72 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         leftGroup.appendChild(undoBtn);
         leftGroup.appendChild(redoBtn);
 
-        formatRow.appendChild(boldBtn);
-        formatRow.appendChild(italicBtn);
-        formatRow.appendChild(strikeBtn);
-        formatRow.appendChild(codeBtn);
-        formatRow.appendChild(linkBtn);
-        formatRow.appendChild(makeSep());
-        formatRow.appendChild(bulletBtn);
+        formatInlineGroup.appendChild(boldBtn);
+        formatInlineGroup.appendChild(italicBtn);
+        formatInlineGroup.appendChild(strikeBtn);
+        formatInlineGroup.appendChild(codeBtn);
+        formatInlineGroup.appendChild(linkBtn);
+        formatInlineGroup.appendChild(makeSep());
+        formatInlineGroup.appendChild(bulletBtn);
       } else {
         if (searchBtn) {
           leftGroup.appendChild(searchBtn);
-          leftGroup.appendChild(makeSep());
+          leftGroup.appendChild(makeSep(true));
         }
-        leftGroup.appendChild(undoBtn);
-        leftGroup.appendChild(redoBtn);
-        leftGroup.appendChild(makeSep());
+        desktopHistorySlot.appendChild(undoBtn);
+        desktopHistorySlot.appendChild(redoBtn);
+        leftGroup.appendChild(desktopHistorySlot);
+        leftGroup.appendChild(makeSep(true));
         leftGroup.appendChild(aaBtn);
-        if (blockBtn) leftGroup.appendChild(blockBtn);
+        if (blockBtn) desktopBlockSlot.appendChild(blockBtn);
+        leftGroup.appendChild(desktopBlockSlot);
         leftGroup.appendChild(vBtn);
         leftGroup.appendChild(aBtn);
         leftGroup.appendChild(langBtn);
-        leftGroup.appendChild(makeSep());
-        if (tableBtn) leftGroup.appendChild(tableBtn);
-        leftGroup.appendChild(glossBtn);
-        if (sectionBtn) leftGroup.appendChild(sectionBtn);
+        leftGroup.appendChild(makeSep(true));
+        if (tableBtn) desktopInsertSlot.appendChild(tableBtn);
+        desktopInsertSlot.appendChild(glossBtn);
+        if (sectionBtn) desktopInsertSlot.appendChild(sectionBtn);
+        leftGroup.appendChild(desktopInsertSlot);
 
         rightGroup.appendChild(modePill);
         if (metaBtn) rightGroup.appendChild(metaBtn);
 
-        formatRow.appendChild(boldBtn);
-        formatRow.appendChild(italicBtn);
-        formatRow.appendChild(strikeBtn);
-        formatRow.appendChild(codeBtn);
-        formatRow.appendChild(linkBtn);
-        formatRow.appendChild(makeSep());
-        formatRow.appendChild(bulletBtn);
-        if (orderedBtn) formatRow.appendChild(orderedBtn);
-        if (quoteBtn) formatRow.appendChild(quoteBtn);
-        if (hrBtn) formatRow.appendChild(hrBtn);
+        formatInlineGroup.appendChild(boldBtn);
+        formatInlineGroup.appendChild(italicBtn);
+        formatInlineGroup.appendChild(strikeBtn);
+        formatInlineGroup.appendChild(codeBtn);
+        formatInlineGroup.appendChild(linkBtn);
+        formatInlineGroup.appendChild(makeSep());
+        formatInlineGroup.appendChild(bulletBtn);
+        if (orderedBtn) formatInlineGroup.appendChild(orderedBtn);
+        if (quoteBtn) formatInlineGroup.appendChild(quoteBtn);
+        if (hrBtn) formatInlineGroup.appendChild(hrBtn);
         if (plainBtn) {
-          formatRow.appendChild(makeSep());
-          formatRow.appendChild(plainBtn);
+          formatInlineGroup.appendChild(makeSep());
+          formatInlineGroup.appendChild(plainBtn);
         }
       }
 
-      const parent = editorView.dom.parentNode;
+      const parent = editorView.dom.parentNode as HTMLElement | null;
       if (parent) {
         parent.insertBefore(toolbarEl, editorView.dom);
+      }
+
+      let resizeObserver: ResizeObserver | null = null;
+      if (!isCompact && parent && typeof ResizeObserver === 'function') {
+        const initialW = parent.getBoundingClientRect?.().width ?? 0;
+        if (initialW > 0) {
+          applyResponsivePlacement(initialW <= 680);
+        }
+        resizeObserver = new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            if (entry.contentRect.width > 0) {
+              applyResponsivePlacement(entry.contentRect.width <= 680);
+            }
+          }
+        });
+        resizeObserver.observe(parent);
       }
 
       const formatAndInsertButtons: (HTMLButtonElement | null)[] = [
@@ -835,18 +943,28 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         setPressed(linkBtn, isMarkActive(state, fwmdSchema.marks.link));
 
         const defaults = getMetaDefaults(getMetaFromState(state));
-        vBtn.title = defaults.vernacular
-          ? `Vernacular (.v: ${defaults.vernacular}) (Mod+Shift+V)`
-          : 'Vernacular span (.v) (Mod+Shift+V)';
-        aBtn.title = defaults.analysis
-          ? `Analysis (.a: ${defaults.analysis}) (Mod+Shift+A)`
-          : 'Analysis span (.a) (Mod+Shift+A)';
+        vBtn.title = formatShortcut(
+          defaults.vernacular
+            ? `Vernacular (.v: ${defaults.vernacular}) (Mod+Shift+V)`
+            : 'Vernacular span (.v) (Mod+Shift+V)',
+        );
+        aBtn.title = formatShortcut(
+          defaults.analysis
+            ? `Analysis (.a: ${defaults.analysis}) (Mod+Shift+A)`
+            : 'Analysis span (.a) (Mod+Shift+A)',
+        );
 
         const activeWs = getActiveWritingSystemFromState(state);
         setPressed(vBtn, activeWs?.via === 'v');
         setPressed(aBtn, activeWs?.via === 'a');
         setPressed(langBtn, !!(activeWs && !activeWs.via));
-        langBtn.textContent = activeWs?.lang && !activeWs.via ? `${activeWs.lang} ▾` : 'Lang ▾';
+        if (activeWs?.lang && !activeWs.via) {
+          langLongSpan.textContent = activeWs.lang;
+          langShortSpan.textContent = activeWs.lang;
+        } else {
+          langLongSpan.textContent = 'Lang';
+          langShortSpan.textContent = '🌐';
+        }
 
         const { $from } = state.selection;
         let inBullet = false;
@@ -942,6 +1060,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
           syncState(view);
         },
         destroy() {
+          resizeObserver?.disconnect();
           toolbarControllers.delete(editorView);
           unsubEditable?.();
           closeDropdown();

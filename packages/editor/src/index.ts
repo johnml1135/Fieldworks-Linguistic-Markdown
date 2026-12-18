@@ -111,6 +111,10 @@ export {
   type LinkPopoverHandle,
 } from './plugins/link-popover.js';
 export {
+  formatShortcut,
+  isMacPlatform,
+} from './plugins/shortcut.js';
+export {
   diagnosticsPlugin,
   diagnosticsPluginKey,
   getDiagnosticsAtPos,

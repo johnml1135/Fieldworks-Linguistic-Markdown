@@ -306,6 +306,14 @@ export class GlossNodeView implements NodeView {
     const wrap = doc.createElement('div');
     wrap.className = 'fwmd-flex-wrap';
 
+    const legendParts = ['Word'];
+    if (parsed.hasMorphemes) legendParts.push('Morphemes', 'Lex. Gloss');
+    if (parsed.hasPs) legendParts.push('Category');
+    const legend = doc.createElement('div');
+    legend.className = 'fwmd-flex-legend';
+    legend.textContent = legendParts.join(' · ');
+    wrap.appendChild(legend);
+
     const line = doc.createElement('div');
     line.className = 'fwmd-flex-line';
 
@@ -343,6 +351,10 @@ export class GlossNodeView implements NodeView {
       addLabel('Category', formatTierTag('ps', parsed.psTag));
     }
     line.appendChild(labels);
+
+    const wordsWrap = doc.createElement('div');
+    wordsWrap.className = 'fwmd-flex-words';
+    line.appendChild(wordsWrap);
 
     // Word bundles
     parsed.words.forEach((word, wIdx) => {
@@ -456,7 +468,7 @@ export class GlossNodeView implements NodeView {
         wordEl.appendChild(morphsEl);
       }
 
-      line.appendChild(wordEl);
+      wordsWrap.appendChild(wordEl);
     });
 
     wrap.appendChild(line);

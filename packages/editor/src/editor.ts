@@ -455,6 +455,8 @@ export function createFwmdEditor(
         wrapperEl.appendChild(ta);
         fullSourceEl = ta;
         ta.focus();
+        ta.setSelectionRange(0, 0);
+        ta.scrollTop = 0;
       } else {
         fullSourceEl.readOnly = !isEditable;
       }

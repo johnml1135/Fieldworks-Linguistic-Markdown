@@ -15,6 +15,7 @@ import {
   deleteTable,
   filterMenuActions,
   filterSlashItems,
+  formatShortcut,
   fwmdSchema,
   getActiveBlockType,
   getActiveLinkAttrs,
@@ -451,4 +452,9 @@ test('current-source plugin: getActiveTopLevelBlock skips front_matter and track
   // Switch back to 'rich' -> clears activeBlock
   state = state.apply(state.tr.setMeta(setCurrentSourceModeMeta, 'rich'));
   assert.equal(currentSourcePluginKey.getState(state)?.activeBlock, null);
+});
+
+test('formatShortcut formats Mod safely without navigator in headless Node', () => {
+  assert.equal(formatShortcut('Mod+B'), 'Ctrl+B');
+  assert.equal(formatShortcut('Mod+Shift+G'), 'Ctrl+Shift+G');
 });
