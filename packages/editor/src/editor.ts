@@ -2,7 +2,12 @@ import { baseKeymap, chainCommands, exitCode, toggleMark } from 'prosemirror-com
 import { dropCursor } from 'prosemirror-dropcursor';
 import { gapCursor } from 'prosemirror-gapcursor';
 import { history, redo, undo } from 'prosemirror-history';
-import { inputRules, textblockTypeInputRule, wrappingInputRule } from 'prosemirror-inputrules';
+import {
+  InputRule,
+  inputRules,
+  textblockTypeInputRule,
+  wrappingInputRule,
+} from 'prosemirror-inputrules';
 import { keymap } from 'prosemirror-keymap';
 import { liftListItem, sinkListItem, splitListItem } from 'prosemirror-schema-list';
 import {
@@ -12,24 +17,41 @@ import {
   TextSelection,
   type Transaction,
 } from 'prosemirror-state';
-import type { Node as PmNode } from 'prosemirror-model';
+import type { MarkType, Node as PmNode } from 'prosemirror-model';
 import { goToNextCell, tableEditing } from 'prosemirror-tables';
 import { EditorView } from 'prosemirror-view';
-import { exitWritingSystem, insertGlossExample, toggleWritingSystem } from './commands.js';
+import {
+  exitWritingSystem,
+  insertGlossExample,
+  isMarkActive,
+  setHeading,
+  setParagraph,
+  toggleBold,
+  toggleBulletList,
+  toggleCode,
+  toggleItalic,
+  toggleOrderedList,
+  toggleStrike,
+  toggleWritingSystem,
+} from './commands.js';
 import type {
   ActiveSpanInfo,
   EditorDiagnostic,
   FwmdEditor,
   FwmdEditorHost,
   ToggleWritingSystemOptions,
+  ToolbarMode,
   WritingSystemOverride,
 } from './host.js';
 import { CustomBlockNodeView } from './nodeviews/custom-block-nodeview.js';
 import { FrontMatterNodeView } from './nodeviews/front-matter-nodeview.js';
 import { GlossNodeView } from './nodeviews/gloss-nodeview.js';
 import { parseFwmd, type ParsedDoc } from './parse.js';
+import { bubbleMenuPlugin } from './plugins/bubble-menu.js';
 import { diagnosticsPlugin, setDiagnosticsMeta } from './plugins/diagnostics.js';
 import { exampleNumbersPlugin } from './plugins/example-numbers.js';
+import { slashMenuPlugin } from './plugins/slash-menu.js';
+import { toolbarPlugin } from './plugins/toolbar.js';
 import {
   getActiveWritingSystemFromState,
   setWritingSystemsMeta,
@@ -39,6 +61,29 @@ import { fwmdSchema } from './schema.js';
 import { serializeFwmd, type SerializePrev, type TextChange } from './serialize.js';
 
 const APPLY_EDITS_META = 'fwmd-apply-edits';
+
+function markInputRule(regexp: RegExp, markType: MarkType): InputRule {
+  return new InputRule(regexp, (state, match, start, end) => {
+    const $start = state.doc.resolve(start);
+    if ($start.parent.type.spec.code) return null;
+    const codeType = fwmdSchema.marks.code;
+    if (
+      codeType &&
+      (isMarkActive(state, codeType) || state.doc.rangeHasMark(start, end, codeType))
+    ) {
+      return null;
+    }
+    const prefix = match[1] ?? '';
+    const inner = match[3];
+    if (!inner) return null;
+    const from = start + prefix.length;
+    const marksAtFrom = state.doc.resolve(from).marks();
+    const nextMarks = markType.create().addToSet(marksAtFrom);
+    return state.tr
+      .replaceWith(from, end, fwmdSchema.text(inner, nextMarks))
+      .removeStoredMark(markType);
+  });
+}
 
 function buildFwmdInputRules() {
   return inputRules({
@@ -60,6 +105,22 @@ function buildFwmdInputRules() {
         info: match[1] || '',
         fence: '```',
       })),
+      new InputRule(/^(?:---|\*\*\*)\s$/, (state, _match, start, end) => {
+        const $start = state.doc.resolve(start);
+        if ($start.parent.type.name !== 'paragraph') return null;
+        if ($start.parent.content.size !== end - start) return null;
+        const hrNode = fwmdSchema.nodes.horizontal_rule.create();
+        const para = fwmdSchema.nodes.paragraph.create();
+        const bFrom = $start.before($start.depth);
+        const bTo = $start.after($start.depth);
+        const tr = state.tr.replaceWith(bFrom, bTo, [hrNode, para]);
+        const caretPos = bFrom + hrNode.nodeSize + 1;
+        return tr.setSelection(TextSelection.create(tr.doc, caretPos));
+      }),
+      markInputRule(/(^|[^*])(\*\*([^*]+)\*\*)$/, fwmdSchema.marks.strong),
+      markInputRule(/(^|[^*])(\*([^*]+)\*)$/, fwmdSchema.marks.em),
+      markInputRule(/(^|[^`])(`([^`]+)`)$/, fwmdSchema.marks.code),
+      markInputRule(/(^|[^~])(~~([^~]+)~~)$/, fwmdSchema.marks.strike),
     ],
   });
 }
@@ -78,9 +139,22 @@ function buildFwmdKeymap() {
     'Mod-z': undo,
     'Mod-y': redo,
     'Mod-Shift-z': redo,
-    'Mod-b': toggleMark(fwmdSchema.marks.strong),
-    'Mod-i': toggleMark(fwmdSchema.marks.em),
-    'Mod-`': toggleMark(fwmdSchema.marks.code),
+    'Mod-b': toggleBold(),
+    'Mod-i': toggleItalic(),
+    'Mod-Shift-x': toggleStrike(),
+    'Mod-`': toggleCode(),
+    'Mod-Shift-v': toggleWritingSystem({ via: 'v' }),
+    'Mod-Shift-a': toggleWritingSystem({ via: 'a' }),
+    'Mod-Shift-Space': exitWritingSystem(),
+    Escape: (state, dispatch, view) =>
+      state.selection.empty ? exitWritingSystem()(state, dispatch, view) : false,
+    'Mod-Alt-0': setParagraph(),
+    'Mod-Alt-1': setHeading(1),
+    'Mod-Alt-2': setHeading(2),
+    'Mod-Alt-3': setHeading(3),
+    'Mod-Alt-4': setHeading(4),
+    'Mod-Shift-8': toggleBulletList(),
+    'Mod-Shift-9': toggleOrderedList(),
     Enter: splitListItem(fwmdSchema.nodes.list_item),
     'Shift-Enter': hardBreakCmd,
     Tab: chainCommands(goToNextCell(1), sinkListItem(fwmdSchema.nodes.list_item)),
@@ -100,9 +174,13 @@ function applyTextChanges(src: string, changes: readonly TextChange[]): string {
 
 export interface EditorStateOptions {
   hostWs?: Record<string, WritingSystemOverride>;
+  getHostWs?: () => Record<string, WritingSystemOverride>;
   onActiveWritingSystemChange?: (info: ActiveSpanInfo | null) => void;
   getSourceMap?: () => import('./source-map.js').SourceMap | null;
   isEditable?: () => boolean;
+  subscribeEditable?: (cb: () => void) => () => void;
+  toolbar?: ToolbarMode;
+  withUiPlugins?: boolean;
   getHover?: FwmdEditorHost['getHover'];
   getCodeActions?: FwmdEditorHost['getCodeActions'];
   applyEdits?: (edits: TextChange[]) => void;
@@ -112,8 +190,18 @@ export function createFwmdEditorState(
   docNode: PmNode,
   options: EditorStateOptions = {},
 ): EditorState {
+  const editableFn = options.isEditable ?? (() => true);
   const plugins = [
     history(),
+    ...(options.withUiPlugins
+      ? [
+          slashMenuPlugin({
+            isEditable: editableFn,
+            subscribeEditable: options.subscribeEditable,
+            getHostWs: options.getHostWs,
+          }),
+        ]
+      : []),
     buildFwmdInputRules(),
     buildFwmdKeymap(),
     keymap(baseKeymap),
@@ -127,11 +215,26 @@ export function createFwmdEditorState(
     exampleNumbersPlugin(),
     diagnosticsPlugin({
       getSourceMap: options.getSourceMap,
-      isEditable: options.isEditable,
+      isEditable: editableFn,
       getHover: options.getHover,
       getCodeActions: options.getCodeActions,
       applyEdits: options.applyEdits,
     }),
+    ...(options.withUiPlugins
+      ? [
+          toolbarPlugin({
+            mode: options.toolbar ?? 'full',
+            isEditable: editableFn,
+            subscribeEditable: options.subscribeEditable,
+            getHostWs: options.getHostWs,
+          }),
+          bubbleMenuPlugin({
+            isEditable: editableFn,
+            subscribeEditable: options.subscribeEditable,
+            getHostWs: options.getHostWs,
+          }),
+        ]
+      : []),
   ];
 
   return EditorState.create({
@@ -155,6 +258,7 @@ export function createFwmdEditor(
 
   let prevSerialize: SerializePrev | null = null;
   let view: EditorView | null = null;
+  let wrapperEl: HTMLElement | null = null;
   let errorBannerEl: HTMLElement | null = null;
   const editableListeners = new Set<() => void>();
 
@@ -204,14 +308,22 @@ export function createFwmdEditor(
       view.destroy();
       view = null;
     }
+    if (wrapperEl) {
+      wrapperEl.remove();
+      wrapperEl = null;
+    }
   };
 
   const createEditorState = (docNode: PmNode): EditorState =>
     createFwmdEditorState(docNode, {
       hostWs,
+      getHostWs: () => hostWs,
       onActiveWritingSystemChange: host.onActiveWritingSystemChange,
       getSourceMap: () => prevSerialize?.sourceMap ?? null,
       isEditable: () => isEditable,
+      subscribeEditable,
+      toolbar: host.toolbar ?? 'full',
+      withUiPlugins: true,
       getHover: host.getHover,
       getCodeActions: host.getCodeActions,
       applyEdits: (edits) => editor.applyEdits(edits),
@@ -223,8 +335,11 @@ export function createFwmdEditor(
     prevSerialize = parsed;
 
     const state = createEditorState(parsed.doc);
+    wrapperEl = doc.createElement('div');
+    wrapperEl.className = 'fwmd-editor';
+    container.appendChild(wrapperEl);
 
-    view = new EditorView(container, {
+    view = new EditorView(wrapperEl, {
       state,
       editable: () => isEditable,
       attributes: {

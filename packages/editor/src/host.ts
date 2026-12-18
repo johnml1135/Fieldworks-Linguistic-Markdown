@@ -84,6 +84,16 @@ export interface EditorChangeEvent {
   version: number;
 }
 
+export type ToolbarMode = 'full' | 'compact' | 'none';
+
+export interface AvailableWritingSystem {
+  tag: string;
+  name?: string;
+  via?: 'v' | 'a';
+  direction?: 'ltr' | 'rtl';
+  font?: string;
+}
+
 export interface ToggleWritingSystemOptions {
   lang?: string;
   via?: 'v' | 'a';
@@ -94,6 +104,7 @@ export interface FwmdEditorHost {
   writingSystems?: Record<string, WritingSystemOverride>;
   editable?: boolean;
   spellcheck?: boolean;
+  toolbar?: ToolbarMode;
   onChange?(event: EditorChangeEvent): void;
   onActiveWritingSystemChange?(info: ActiveSpanInfo | null): void;
   getHover?(mdOffset: number): Promise<EditorHover | null> | EditorHover | null;

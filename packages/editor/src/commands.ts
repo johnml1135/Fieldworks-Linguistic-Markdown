@@ -1,8 +1,55 @@
-import type { Mark } from 'prosemirror-model';
-import { type Command, NodeSelection } from 'prosemirror-state';
-import type { ToggleWritingSystemOptions } from './host.js';
+import type { Meta } from 'markdown-it-fwmd/ws';
+import type { Mark, MarkType, Node as PmNode } from 'prosemirror-model';
+import { lift, setBlockType, toggleMark, wrapIn } from 'prosemirror-commands';
+import { liftListItem, wrapInList } from 'prosemirror-schema-list';
+import {
+  type Command,
+  type EditorState,
+  NodeSelection,
+  TextSelection,
+} from 'prosemirror-state';
+import {
+  addColumnAfter,
+  addColumnBefore,
+  addRowAfter,
+  addRowBefore,
+  deleteColumn,
+  deleteRow,
+  deleteTable,
+  isInTable,
+  toggleHeaderRow,
+} from 'prosemirror-tables';
+import type {
+  AvailableWritingSystem,
+  ToggleWritingSystemOptions,
+  WritingSystemOverride,
+} from './host.js';
 import { getWsResolverFromState } from './plugins/ws-decorations.js';
 import { fwmdSchema } from './schema.js';
+import { createWsResolver, getMetaDefaults } from './ws-resolve.js';
+
+export {
+  addColumnAfter,
+  addColumnBefore,
+  addRowAfter,
+  addRowBefore,
+  deleteColumn,
+  deleteRow,
+  deleteTable,
+  isInTable,
+  toggleHeaderRow,
+};
+
+export type ActiveBlockType =
+  | 'paragraph'
+  | 'heading1'
+  | 'heading2'
+  | 'heading3'
+  | 'heading4'
+  | 'heading5'
+  | 'heading6'
+  | 'blockquote'
+  | 'code_block';
 
 function wsAttrsMatch(mark: Mark, opts: ToggleWritingSystemOptions): boolean {
   const lang = opts.lang ?? null;
@@ -13,6 +60,342 @@ function wsAttrsMatch(mark: Mark, opts: ToggleWritingSystemOptions): boolean {
     (mark.attrs.via ?? null) === via &&
     (mark.attrs.dir ?? null) === dir
   );
+}
+
+function findAncestorDepth(state: EditorState, typeName: string): number {
+  const { $from } = state.selection;
+  for (let d = $from.depth; d >= 1; d--) {
+    if ($from.node(d).type.name === typeName) return d;
+  }
+  return -1;
+}
+
+function insertBlockAtSelection(
+  state: EditorState,
+  node: PmNode,
+): { tr: ReturnType<EditorState['tr']['insert']>; pos: number } {
+  const { $from } = state.selection;
+  if ($from.depth >= 1) {
+    const parent = $from.node($from.depth);
+    if (parent.type.name === 'paragraph' && parent.content.size === 0) {
+      const start = $from.before($from.depth);
+      const end = $from.after($from.depth);
+      return { tr: state.tr.replaceWith(start, end, node), pos: start };
+    }
+    const insertPos = $from.after(1);
+    return { tr: state.tr.insert(insertPos, node), pos: insertPos };
+  }
+  const insertPos = state.doc.content.size;
+  return { tr: state.tr.insert(insertPos, node), pos: insertPos };
+}
+
+function buildStarterGlossNode(state: EditorState): PmNode {
+  const resolver = getWsResolverFromState(state);
+  const vSuffix = resolver.defaults.vernacular ? `-${resolver.defaults.vernacular}` : '';
+  const aSuffix = resolver.defaults.analysis ? `-${resolver.defaults.analysis}` : '';
+  const col = Math.max(`\\tx${vSuffix}`.length, `\\ge${aSuffix}`.length) + 2;
+
+  const raw = [
+    `${`\\tx${vSuffix}`.padEnd(col)}word`,
+    `${`\\mb${vSuffix}`.padEnd(col)}word`,
+    `${`\\ge${aSuffix}`.padEnd(col)}gloss`,
+    `${`\\ft${aSuffix}`.padEnd(col)}''`,
+  ].join('\n');
+
+  return fwmdSchema.nodes.gloss_block.create({
+    id: null,
+    classes: ['gloss'],
+    extraAttrs: [],
+    info: '',
+    fence: '```',
+    raw,
+  });
+}
+
+function findContiguousMarkRange(
+  state: EditorState,
+  markType: MarkType,
+): { from: number; to: number; mark: Mark } | null {
+  const { $from } = state.selection;
+  const parent = $from.parent;
+  if (!parent.isTextblock) return null;
+
+  const marks = state.storedMarks ?? $from.marks();
+  const target = marks.find((m) => m.type === markType);
+  if (!target) return null;
+
+  const parentStart = $from.start();
+  const targetOffset = $from.parentOffset;
+  let curOffset = 0;
+  let runStart = -1;
+  let runEnd = -1;
+  let found = false;
+
+  for (let i = 0; i < parent.childCount; i++) {
+    const child = parent.child(i);
+    const nextOffset = curOffset + child.nodeSize;
+    if (target.isInSet(child.marks)) {
+      if (runStart < 0) runStart = curOffset;
+      runEnd = nextOffset;
+      if (targetOffset >= curOffset && targetOffset <= nextOffset) {
+        found = true;
+      }
+    } else {
+      if (found) break;
+      runStart = -1;
+      runEnd = -1;
+    }
+    curOffset = nextOffset;
+  }
+
+  if (!found || runStart < 0 || runEnd <= runStart) return null;
+  return { from: parentStart + runStart, to: parentStart + runEnd, mark: target };
+}
+
+export function setParagraph(): Command {
+  return setBlockType(fwmdSchema.nodes.paragraph);
+}
+
+export function setHeading(level: 1 | 2 | 3 | 4 | 5 | 6): Command {
+  return setBlockType(fwmdSchema.nodes.heading, { level });
+}
+
+export function toggleBlockquote(): Command {
+  return (state, dispatch, view) => {
+    if (findAncestorDepth(state, 'blockquote') >= 1) {
+      return lift(state, dispatch, view);
+    }
+    return wrapIn(fwmdSchema.nodes.blockquote)(state, dispatch, view);
+  };
+}
+
+export function toggleCodeBlock(): Command {
+  return (state, dispatch, view) => {
+    if (findAncestorDepth(state, 'code_block') >= 1) {
+      return setBlockType(fwmdSchema.nodes.paragraph)(state, dispatch, view);
+    }
+    return setBlockType(fwmdSchema.nodes.code_block, { info: '', fence: '```' })(
+      state,
+      dispatch,
+      view,
+    );
+  };
+}
+
+function toggleListType(targetName: 'bullet_list' | 'ordered_list'): Command {
+  const otherName = targetName === 'bullet_list' ? 'ordered_list' : 'bullet_list';
+  return (state, dispatch, view) => {
+    const targetType = fwmdSchema.nodes[targetName];
+    const targetDepth = findAncestorDepth(state, targetName);
+    const otherDepth = findAncestorDepth(state, otherName);
+
+    if (targetDepth >= 1 && (otherDepth < 0 || targetDepth > otherDepth)) {
+      return liftListItem(fwmdSchema.nodes.list_item)(state, dispatch, view);
+    }
+    if (otherDepth >= 1 && (targetDepth < 0 || otherDepth > targetDepth)) {
+      if (dispatch) {
+        const listPos = state.selection.$from.before(otherDepth);
+        const listNode = state.selection.$from.node(otherDepth);
+        const attrs =
+          targetName === 'ordered_list'
+            ? { order: 1, tight: listNode.attrs.tight !== false }
+            : { bullet: '-', tight: listNode.attrs.tight !== false };
+        dispatch(state.tr.setNodeMarkup(listPos, targetType, attrs));
+      }
+      return true;
+    }
+    return wrapInList(targetType)(state, dispatch, view);
+  };
+}
+
+export function toggleBulletList(): Command {
+  return toggleListType('bullet_list');
+}
+
+export function toggleOrderedList(): Command {
+  return toggleListType('ordered_list');
+}
+
+export function insertHorizontalRule(): Command {
+  return (state, dispatch) => {
+    const hrType = fwmdSchema.nodes.horizontal_rule;
+    if (!hrType) return false;
+    if (dispatch) {
+      const hrNode = hrType.create();
+      const { $from } = state.selection;
+      if (
+        $from.depth >= 1 &&
+        $from.node($from.depth).type.name === 'paragraph' &&
+        $from.node($from.depth).content.size === 0
+      ) {
+        const start = $from.before($from.depth);
+        const end = $from.after($from.depth);
+        const para = fwmdSchema.nodes.paragraph.create();
+        let tr = state.tr.replaceWith(start, end, [hrNode, para]);
+        const caretPos = start + hrNode.nodeSize + 1;
+        if (caretPos <= tr.doc.content.size) {
+          tr = tr.setSelection(TextSelection.create(tr.doc, caretPos));
+        }
+        dispatch(tr.scrollIntoView());
+      } else {
+        dispatch(state.tr.replaceSelectionWith(hrNode).scrollIntoView());
+      }
+    }
+    return true;
+  };
+}
+
+export function toggleBold(): Command {
+  return toggleMark(fwmdSchema.marks.strong);
+}
+
+export function toggleItalic(): Command {
+  return toggleMark(fwmdSchema.marks.em);
+}
+
+export function toggleStrike(): Command {
+  return toggleMark(fwmdSchema.marks.strike);
+}
+
+export function toggleCode(): Command {
+  return toggleMark(fwmdSchema.marks.code);
+}
+
+export function getActiveLinkAttrs(
+  state: EditorState,
+): { href: string; title?: string } | null {
+  const linkType = fwmdSchema.marks.link;
+  if (!linkType) return null;
+  const { from, to, empty, $from } = state.selection;
+  if (empty) {
+    const m = (state.storedMarks ?? $from.marks()).find((x) => x.type === linkType);
+    if (!m) return null;
+    return {
+      href: String(m.attrs.href || ''),
+      ...(m.attrs.title ? { title: String(m.attrs.title) } : {}),
+    };
+  }
+  let found: Mark | null = null;
+  state.doc.nodesBetween(from, to, (node) => {
+    if (found) return false;
+    if (node.isInline) {
+      const m = node.marks.find((x) => x.type === linkType);
+      if (m) found = m;
+    }
+    return true;
+  });
+  if (!found) return null;
+  const mark = found as Mark;
+  return {
+    href: String(mark.attrs.href || ''),
+    ...(mark.attrs.title ? { title: String(mark.attrs.title) } : {}),
+  };
+}
+
+export function setLink(href: string, title?: string): Command {
+  return (state, dispatch, view) => {
+    const linkType = fwmdSchema.marks.link;
+    if (!linkType) return false;
+    const cleanHref = href.trim();
+    if (!cleanHref) {
+      return removeLink()(state, dispatch, view);
+    }
+
+    const { from, to, empty, $from } = state.selection;
+    if (!$from.parent.inlineContent) return false;
+
+    const existingRange = empty ? findContiguousMarkRange(state, linkType) : null;
+    let baseAttrs: Record<string, unknown> = {
+      href: cleanHref,
+      title: title ?? null,
+      id: null,
+      classes: [],
+      guid: null,
+      extraAttrs: [],
+    };
+    if (existingRange) {
+      baseAttrs = {
+        ...existingRange.mark.attrs,
+        href: cleanHref,
+        title: title ?? existingRange.mark.attrs.title ?? null,
+      };
+    }
+
+    const mark = linkType.create(baseAttrs);
+    if (dispatch) {
+      let tr = state.tr;
+      if (!empty) {
+        tr = tr.removeMark(from, to, linkType).addMark(from, to, mark);
+      } else if (existingRange) {
+        tr = tr
+          .removeMark(existingRange.from, existingRange.to, linkType)
+          .addMark(existingRange.from, existingRange.to, mark);
+      } else {
+        tr = tr
+          .insertText(cleanHref, from, from)
+          .addMark(from, from + cleanHref.length, mark)
+          .removeStoredMark(linkType);
+      }
+      dispatch(tr.scrollIntoView());
+    }
+    return true;
+  };
+}
+
+export function removeLink(): Command {
+  return (state, dispatch) => {
+    const linkType = fwmdSchema.marks.link;
+    if (!linkType) return false;
+    const { from, to, empty } = state.selection;
+    if (!empty) {
+      if (dispatch) {
+        dispatch(state.tr.removeMark(from, to, linkType));
+      }
+      return true;
+    }
+    const existingRange = findContiguousMarkRange(state, linkType);
+    if (!existingRange) return false;
+    if (dispatch) {
+      dispatch(
+        state.tr
+          .removeMark(existingRange.from, existingRange.to, linkType)
+          .removeStoredMark(linkType),
+      );
+    }
+    return true;
+  };
+}
+
+export function insertTable(rows = 3, cols = 3): Command {
+  return (state, dispatch) => {
+    const { table, table_row, table_header, table_cell, paragraph } = fwmdSchema.nodes;
+    if (!table || !table_row || !table_header || !table_cell || !paragraph) return false;
+
+    const rCount = Math.max(1, Math.floor(rows));
+    const cCount = Math.max(1, Math.floor(cols));
+    const tableRows: PmNode[] = [];
+
+    for (let r = 0; r < rCount; r++) {
+      const cells: PmNode[] = [];
+      const cellType = r === 0 ? table_header : table_cell;
+      for (let c = 0; c < cCount; c++) {
+        cells.push(cellType.create(null, paragraph.create()));
+      }
+      tableRows.push(table_row.create(null, cells));
+    }
+
+    const tableNode = table.create(null, tableRows);
+    if (dispatch) {
+      const { tr, pos } = insertBlockAtSelection(state, tableNode);
+      const firstCellCaret = pos + 4; // table(+1) > row(+1) > header(+1) > paragraph(+1)
+      let finalTr = tr;
+      if (firstCellCaret <= finalTr.doc.content.size) {
+        finalTr = finalTr.setSelection(TextSelection.create(finalTr.doc, firstCellCaret));
+      }
+      dispatch(finalTr.scrollIntoView());
+    }
+    return true;
+  };
 }
 
 /**
@@ -104,57 +487,166 @@ export function insertGlossExample(): Command {
   return (state, dispatch) => {
     const glossType = fwmdSchema.nodes.gloss_block;
     if (!glossType) return false;
-
-    const resolver = getWsResolverFromState(state);
-    const vSuffix = resolver.defaults.vernacular ? `-${resolver.defaults.vernacular}` : '';
-    const aSuffix = resolver.defaults.analysis ? `-${resolver.defaults.analysis}` : '';
-    const col = Math.max(`\\tx${vSuffix}`.length, `\\ge${aSuffix}`.length) + 2;
-
-    const raw = [
-      `${`\\tx${vSuffix}`.padEnd(col)}word`,
-      `${`\\mb${vSuffix}`.padEnd(col)}word`,
-      `${`\\ge${aSuffix}`.padEnd(col)}gloss`,
-      `${`\\ft${aSuffix}`.padEnd(col)}''`,
-    ].join('\n');
-
-    const node = glossType.create({
-      id: null,
-      classes: ['gloss'],
-      extraAttrs: [],
-      info: '',
-      fence: '```',
-      raw,
-    });
-
-    const { $from } = state.selection;
-    let insertPos: number;
-    let replaceEmptyPara = false;
-    let paraStart = 0;
-    let paraEnd = 0;
-
-    if ($from.depth >= 1) {
-      const parent = $from.node($from.depth);
-      if (parent.type.name === 'paragraph' && parent.content.size === 0) {
-        replaceEmptyPara = true;
-        paraStart = $from.before($from.depth);
-        paraEnd = $from.after($from.depth);
-        insertPos = paraStart;
-      } else {
-        insertPos = $from.after(1);
-      }
-    } else {
-      insertPos = state.doc.content.size;
-    }
+    const node = buildStarterGlossNode(state);
 
     if (dispatch) {
-      let tr = replaceEmptyPara
-        ? state.tr.replaceWith(paraStart, paraEnd, node)
-        : state.tr.insert(insertPos, node);
-      if (tr.doc.nodeAt(insertPos)?.type === glossType) {
-        tr = tr.setSelection(NodeSelection.create(tr.doc, insertPos));
+      const { tr, pos } = insertBlockAtSelection(state, node);
+      let finalTr = tr;
+      if (finalTr.doc.nodeAt(pos)?.type === glossType) {
+        finalTr = finalTr.setSelection(NodeSelection.create(finalTr.doc, pos));
       }
-      dispatch(tr.scrollIntoView());
+      dispatch(finalTr.scrollIntoView());
     }
     return true;
   };
+}
+
+/**
+ * Inserts a `.example` `fenced_div` wrapping a starter `gloss_block`.
+ */
+export function insertExampleGroup(): Command {
+  return (state, dispatch) => {
+    const divType = fwmdSchema.nodes.fenced_div;
+    const glossType = fwmdSchema.nodes.gloss_block;
+    if (!divType || !glossType) return false;
+
+    const glossNode = buildStarterGlossNode(state);
+    const divNode = divType.create(
+      {
+        id: null,
+        classes: ['example'],
+        lang: null,
+        via: null,
+        dir: null,
+        extraAttrs: [],
+        fence: ':::',
+      },
+      [glossNode],
+    );
+
+    if (dispatch) {
+      const { tr, pos } = insertBlockAtSelection(state, divNode);
+      let finalTr = tr;
+      const glossPos = pos + 1;
+      if (finalTr.doc.nodeAt(glossPos)?.type === glossType) {
+        finalTr = finalTr.setSelection(NodeSelection.create(finalTr.doc, glossPos));
+      }
+      dispatch(finalTr.scrollIntoView());
+    }
+    return true;
+  };
+}
+
+/**
+ * Inserts a language-tagged `fenced_div` wrapping an empty paragraph and places the caret inside.
+ */
+export function insertLanguageSection(opts: {
+  lang?: string | null;
+  via?: 'v' | 'a' | null;
+  dir?: 'ltr' | 'rtl' | null;
+}): Command {
+  return (state, dispatch) => {
+    const divType = fwmdSchema.nodes.fenced_div;
+    const paraType = fwmdSchema.nodes.paragraph;
+    if (!divType || !paraType) return false;
+
+    const divNode = divType.create(
+      {
+        id: null,
+        classes: [],
+        lang: opts.lang ?? null,
+        via: opts.via ?? null,
+        dir: opts.dir ?? null,
+        extraAttrs: [],
+        fence: ':::',
+      },
+      [paraType.create()],
+    );
+
+    if (dispatch) {
+      const { tr, pos } = insertBlockAtSelection(state, divNode);
+      const caretPos = pos + 2; // fenced_div(+1) > paragraph(+1)
+      let finalTr = tr;
+      if (caretPos <= finalTr.doc.content.size) {
+        finalTr = finalTr.setSelection(TextSelection.create(finalTr.doc, caretPos));
+      }
+      dispatch(finalTr.scrollIntoView());
+    }
+    return true;
+  };
+}
+
+/**
+ * Returns deduplicated writing systems declared in front matter (`vernacular`, `analysis`,
+ * `writing-systems`) and host overrides, resolved via `resolveWritingSystem`.
+ */
+export function getAvailableWritingSystems(
+  meta?: Meta | null,
+  overrides?: Record<string, WritingSystemOverride>,
+): AvailableWritingSystem[] {
+  const defaults = getMetaDefaults(meta);
+  const resolver = createWsResolver(meta, overrides);
+  const seen = new Map<string, AvailableWritingSystem>();
+
+  const addTag = (rawTag: string, via?: 'v' | 'a') => {
+    const tag = rawTag.trim();
+    if (!tag) return;
+    const lower = tag.toLowerCase();
+    const existing = seen.get(lower);
+    if (existing) {
+      if (via && !existing.via) existing.via = via;
+      return;
+    }
+    const resolved = resolver.resolve(tag);
+    seen.set(lower, {
+      tag,
+      ...(via ? { via } : {}),
+      ...(resolved.name ? { name: resolved.name } : {}),
+      ...(resolved.direction ? { direction: resolved.direction } : {}),
+      ...(resolved.font ? { font: resolved.font } : {}),
+    });
+  };
+
+  if (defaults.vernacular) addTag(defaults.vernacular, 'v');
+  if (defaults.analysis) addTag(defaults.analysis, 'a');
+
+  if (meta && typeof meta === 'object') {
+    const wsMap = meta['writing-systems'];
+    if (wsMap && typeof wsMap === 'object') {
+      for (const tag of Object.keys(wsMap)) {
+        addTag(tag);
+      }
+    }
+  }
+
+  if (overrides) {
+    for (const tag of Object.keys(overrides)) {
+      addTag(tag);
+    }
+  }
+
+  return [...seen.values()];
+}
+
+export function getActiveBlockType(state: EditorState): ActiveBlockType {
+  const { $from } = state.selection;
+  for (let d = $from.depth; d >= 1; d--) {
+    const node = $from.node(d);
+    if (node.type.name === 'heading') {
+      const lvl = Math.max(1, Math.min(6, Number(node.attrs.level) || 1));
+      return `heading${lvl}` as ActiveBlockType;
+    }
+    if (node.type.name === 'code_block') return 'code_block';
+    if (node.type.name === 'blockquote') return 'blockquote';
+  }
+  return 'paragraph';
+}
+
+export function isMarkActive(state: EditorState, markType: MarkType): boolean {
+  const { from, to, empty, $from } = state.selection;
+  if (empty) {
+    const marks = state.storedMarks ?? $from.marks();
+    return marks.some((m) => m.type === markType);
+  }
+  return state.doc.rangeHasMark(from, to, markType);
 }

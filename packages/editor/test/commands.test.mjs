@@ -1,0 +1,295 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { TextSelection } from 'prosemirror-state';
+import {
+  addColumnAfter,
+  addRowAfter,
+  createFwmdEditorState,
+  deleteTable,
+  filterSlashItems,
+  fwmdSchema,
+  getActiveBlockType,
+  getActiveLinkAttrs,
+  getAvailableWritingSystems,
+  getSlashItems,
+  insertExampleGroup,
+  insertHorizontalRule,
+  insertLanguageSection,
+  insertTable,
+  isInTable,
+  isMarkActive,
+  isSlashMenuOpen,
+  parseFwmd,
+  removeLink,
+  serializeFwmd,
+  setHeading,
+  setLink,
+  setParagraph,
+  slashMenuPlugin,
+  toggleBlockquote,
+  toggleBold,
+  toggleBulletList,
+  toggleCode,
+  toggleCodeBlock,
+  toggleItalic,
+  toggleOrderedList,
+  toggleStrike,
+} from '@fwmd/editor';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const srcDir = path.resolve(__dirname, '../src');
+
+function applyCmd(state, cmd) {
+  let next = state;
+  const ok = cmd(state, (tr) => {
+    next = state.apply(tr);
+  });
+  return { ok, state: next };
+}
+
+function collectTsFiles(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) collectTsFiles(full, out);
+    else if (entry.name.endsWith('.ts')) out.push(full);
+  }
+  return out;
+}
+
+test('security & boundary: zero window.prompt/alert/confirm and zero vscode/node:*/react imports', () => {
+  const files = collectTsFiles(srcDir);
+  assert.ok(files.length >= 15);
+  for (const f of files) {
+    const content = fs.readFileSync(f, 'utf8');
+    const rel = path.relative(srcDir, f);
+    assert.equal(
+      /\b(?:window\.)?(?:prompt|alert|confirm)\s*\(/.test(content),
+      false,
+      `Forbidden blocking dialog in ${rel}`,
+    );
+    assert.equal(
+      /\bfrom\s+['"](?:vscode|node:[^'"]+|react)['"]/.test(content),
+      false,
+      `Forbidden import in ${rel}`,
+    );
+  }
+});
+
+test('block commands: headings, paragraph, blockquote, lists, code block, hr & serializeFwmd round-trip', () => {
+  const parsed = parseFwmd('Hello world.');
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = createFwmdEditorState(parsed.doc);
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 3)));
+  assert.equal(getActiveBlockType(state), 'paragraph');
+
+  // Heading 2 -> Paragraph
+  state = applyCmd(state, setHeading(2)).state;
+  assert.equal(getActiveBlockType(state), 'heading2');
+  assert.equal(serializeFwmd(state.doc, parsed).markdown, '## Hello world.');
+
+  state = applyCmd(state, setParagraph()).state;
+  assert.equal(getActiveBlockType(state), 'paragraph');
+
+  // Blockquote toggle on/off
+  state = applyCmd(state, toggleBlockquote()).state;
+  assert.equal(getActiveBlockType(state), 'blockquote');
+  assert.equal(serializeFwmd(state.doc, parsed).markdown, '> Hello world.');
+  state = applyCmd(state, toggleBlockquote()).state;
+  assert.equal(getActiveBlockType(state), 'paragraph');
+
+  // Bullet -> Ordered -> Unwrap
+  state = applyCmd(state, toggleBulletList()).state;
+  assert.equal(serializeFwmd(state.doc, parsed).markdown, '- Hello world.');
+  state = applyCmd(state, toggleOrderedList()).state;
+  assert.equal(serializeFwmd(state.doc, parsed).markdown, '1. Hello world.');
+  state = applyCmd(state, toggleOrderedList()).state;
+  assert.equal(serializeFwmd(state.doc, parsed).markdown, 'Hello world.');
+
+  // Code block toggle
+  state = applyCmd(state, toggleCodeBlock()).state;
+  assert.equal(getActiveBlockType(state), 'code_block');
+  assert.equal(serializeFwmd(state.doc, parsed).markdown, '```\nHello world.\n```');
+  state = applyCmd(state, toggleCodeBlock()).state;
+  assert.equal(getActiveBlockType(state), 'paragraph');
+
+  // Horizontal rule
+  state = applyCmd(state, insertHorizontalRule()).state;
+  const hrMd = serializeFwmd(state.doc, parsed).markdown;
+  assert.ok(hrMd.includes('---'));
+  const reHr = parseFwmd(hrMd);
+  assert.equal(reHr.ok, true);
+});
+
+test('inline mark commands: bold, italic, strike, code, setLink, removeLink', () => {
+  const parsed = parseFwmd('Click here today.');
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = createFwmdEditorState(parsed.doc);
+  const from = 1 + 'Click '.length;
+  const to = from + 'here'.length;
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, from, to)));
+
+  state = applyCmd(state, toggleBold()).state;
+  assert.equal(isMarkActive(state, fwmdSchema.marks.strong), true);
+
+  state = applyCmd(state, toggleItalic()).state;
+  assert.equal(isMarkActive(state, fwmdSchema.marks.em), true);
+
+  state = applyCmd(state, toggleStrike()).state;
+  assert.equal(isMarkActive(state, fwmdSchema.marks.strike), true);
+  assert.equal(serializeFwmd(state.doc, parsed).markdown, 'Click ***~~here~~*** today.');
+
+  // Remove bold/italic/strike, apply code
+  state = applyCmd(state, toggleBold()).state;
+  state = applyCmd(state, toggleItalic()).state;
+  state = applyCmd(state, toggleStrike()).state;
+  state = applyCmd(state, toggleCode()).state;
+  assert.equal(isMarkActive(state, fwmdSchema.marks.code), true);
+  assert.equal(serializeFwmd(state.doc, parsed).markdown, 'Click `here` today.');
+  state = applyCmd(state, toggleCode()).state;
+
+  // Link add, read, update, remove
+  state = applyCmd(state, setLink('/lexicon/palit(2)')).state;
+  assert.equal(isMarkActive(state, fwmdSchema.marks.link), true);
+  assert.deepEqual(getActiveLinkAttrs(state), { href: '/lexicon/palit(2)' });
+  assert.equal(serializeFwmd(state.doc, parsed).markdown, 'Click [here](/lexicon/palit(2)) today.');
+
+  // Collapse caret inside link and update href
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, from + 2)));
+  assert.deepEqual(getActiveLinkAttrs(state), { href: '/lexicon/palit(2)' });
+  state = applyCmd(state, setLink('https://example.org')).state;
+  assert.equal(serializeFwmd(state.doc, parsed).markdown, 'Click [here](https://example.org) today.');
+
+  // Remove link
+  state = applyCmd(state, removeLink()).state;
+  assert.equal(getActiveLinkAttrs(state), null);
+  assert.equal(serializeFwmd(state.doc, parsed).markdown, 'Click here today.');
+});
+
+test('table commands: insertTable(3,3), isInTable, addRowAfter, addColumnAfter, deleteTable & valid pipe table', () => {
+  const parsed = parseFwmd('');
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = createFwmdEditorState(parsed.doc);
+  assert.equal(isInTable(state), false);
+
+  state = applyCmd(state, insertTable(3, 3)).state;
+  assert.equal(isInTable(state), true);
+  // Caret starts in first header cell
+  assert.equal(state.selection.$from.node(state.selection.$from.depth - 1).type.name, 'table_header');
+
+  // Type into first cell, add row & col
+  state = state.apply(state.tr.insertText('Form'));
+  state = applyCmd(state, addRowAfter).state;
+  state = applyCmd(state, addColumnAfter).state;
+
+  const tableMd = serializeFwmd(state.doc, parsed).markdown;
+  assert.ok(tableMd.includes('| Form |'));
+  assert.ok(tableMd.includes('| --- | --- | --- | --- |'));
+  const reparsed = parseFwmd(tableMd);
+  assert.equal(reparsed.ok, true);
+  if (reparsed.ok) {
+    const tbl = reparsed.doc.child(0);
+    assert.equal(tbl.type.name, 'table');
+    assert.equal(tbl.childCount, 4); // 3 + 1 added row
+    assert.equal(tbl.child(0).childCount, 4); // 3 + 1 added col
+  }
+
+  state = applyCmd(state, deleteTable).state;
+  assert.equal(isInTable(state), false);
+});
+
+test('FWMD sections: insertExampleGroup & insertLanguageSection serialize cleanly with R-L0-2 blank lines', () => {
+  const src = '---\nfwmd: 1\nvernacular: seh\nanalysis: en\n---\n\nIntro.';
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = createFwmdEditorState(parsed.doc);
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 3)));
+
+  // Insert language section (.v)
+  state = applyCmd(state, insertLanguageSection({ via: 'v' })).state;
+  state = state.apply(state.tr.insertText('Ndapalita.'));
+  // Move back to Intro paragraph and insert example group
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 3)));
+  state = applyCmd(state, insertExampleGroup()).state;
+
+  const md = serializeFwmd(state.doc, parsed).markdown;
+  assert.ok(md.includes('::: {.example}\n\n```{.gloss}\n\\tx-seh  word'));
+  assert.ok(md.includes('\n\n:::\n\n::: {.v}\n\nNdapalita.\n\n:::'));
+
+  const reparsed = parseFwmd(md);
+  assert.equal(reparsed.ok, true);
+});
+
+test('getAvailableWritingSystems deduplicates case-insensitively and resolves defaults', () => {
+  const meta = {
+    fwmd: '1',
+    vernacular: 'seh',
+    analysis: 'en',
+    'writing-systems': {
+      SEH: { name: 'Sena', direction: 'ltr' },
+      ar: { name: 'Arabic', direction: 'rtl' },
+    },
+  };
+  const list = getAvailableWritingSystems(meta, {
+    AR: { font: 'Amiri' },
+    ta: { name: 'Tamil' },
+  });
+
+  assert.deepEqual(
+    list.map((w) => w.tag),
+    ['seh', 'en', 'ar', 'ta'],
+  );
+  assert.equal(list[0].via, 'v');
+  assert.equal(list[0].name, 'Sena');
+  assert.equal(list[1].via, 'a');
+  assert.equal(list[2].direction, 'rtl');
+  assert.equal(list[2].font, 'Amiri');
+  assert.equal(list[3].name, 'Tamil');
+  assert.equal(list[3].font, 'Noto Serif Tamil');
+});
+
+test('slash-items & slashMenuPlugin: filtering and trigger detection', () => {
+  const src = '---\nfwmd: 1\nvernacular: seh\nanalysis: en\nwriting-systems:\n  ar: {name: Arabic}\n---\n\n';
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = createFwmdEditorState(parsed.doc);
+  const items = getSlashItems(state);
+  assert.ok(items.some((i) => i.id === 'gloss'));
+  assert.ok(items.some((i) => i.id === 'example_group'));
+  assert.ok(items.some((i) => i.id === 'table'));
+  assert.ok(items.some((i) => i.id === 'section_v'));
+  assert.ok(items.some((i) => i.id === 'section_lang_ar'));
+
+  assert.deepEqual(
+    filterSlashItems(items, 'gloss').map((i) => i.id),
+    ['gloss'],
+  );
+  assert.ok(filterSlashItems(items, 'h2').some((i) => i.id === 'heading2'));
+  assert.ok(filterSlashItems(items, 'arabic').some((i) => i.id === 'section_lang_ar'));
+
+  // Slash trigger detection
+  let slashState = createFwmdEditorState(parsed.doc);
+  // Recreate with slashMenuPlugin enabled
+  slashState = slashState.reconfigure({
+    plugins: [...slashState.plugins, slashMenuPlugin({ isEditable: () => true })],
+  });
+  assert.equal(isSlashMenuOpen(slashState), false);
+  const bodyPos = 2; // inside empty paragraph after front_matter (size 1)
+  slashState = slashState.apply(slashState.tr.insertText('/glo', bodyPos, bodyPos));
+  assert.equal(isSlashMenuOpen(slashState), true);
+  slashState = slashState.apply(slashState.tr.insertText(' '));
+  assert.equal(isSlashMenuOpen(slashState), false);
+});

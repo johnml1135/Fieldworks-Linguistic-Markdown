@@ -26,10 +26,66 @@ export {
   type WsResolver,
 } from './ws-resolve.js';
 export {
+  addColumnAfter,
+  addColumnBefore,
+  addRowAfter,
+  addRowBefore,
+  deleteColumn,
+  deleteRow,
+  deleteTable,
   exitWritingSystem,
+  getActiveBlockType,
+  getActiveLinkAttrs,
+  getAvailableWritingSystems,
+  insertExampleGroup,
   insertGlossExample,
+  insertHorizontalRule,
+  insertLanguageSection,
+  insertTable,
+  isInTable,
+  isMarkActive,
+  removeLink,
+  setHeading,
+  setLink,
+  setParagraph,
+  toggleBlockquote,
+  toggleBold,
+  toggleBulletList,
+  toggleCode,
+  toggleCodeBlock,
+  toggleHeaderRow,
+  toggleItalic,
+  toggleOrderedList,
+  toggleStrike,
   toggleWritingSystem,
+  type ActiveBlockType,
 } from './commands.js';
+export {
+  filterSlashItems,
+  getSlashItems,
+  type SlashItem,
+} from './plugins/slash-items.js';
+export {
+  isSlashMenuOpen,
+  slashMenuPlugin,
+  slashMenuPluginKey,
+  type SlashMenuPluginOptions,
+  type SlashMenuState,
+} from './plugins/slash-menu.js';
+export {
+  toolbarPlugin,
+  toolbarPluginKey,
+  type ToolbarPluginOptions,
+} from './plugins/toolbar.js';
+export {
+  bubbleMenuPlugin,
+  bubbleMenuPluginKey,
+  type BubbleMenuPluginOptions,
+} from './plugins/bubble-menu.js';
+export {
+  openLinkPopover,
+  type LinkPopoverHandle,
+} from './plugins/link-popover.js';
 export {
   diagnosticsPlugin,
   diagnosticsPluginKey,
@@ -59,6 +115,7 @@ export {
 } from './plugins/ws-decorations.js';
 export type {
   ActiveSpanInfo,
+  AvailableWritingSystem,
   CustomBlockContext,
   CustomBlockInstance,
   CustomBlockRenderer,
@@ -72,5 +129,6 @@ export type {
   PickerRequest,
   PickerResult,
   ToggleWritingSystemOptions,
+  ToolbarMode,
   WritingSystemOverride,
 } from './host.js';

@@ -240,6 +240,10 @@ export function activeSpanInfoEquals(
   );
 }
 
+export function getMetaFromState(state: EditorState): Meta | null {
+  return wsDecorationsPluginKey.getState(state)?.meta ?? readMetaFromDoc(state.doc);
+}
+
 export function getWsResolverFromState(state: EditorState): WsResolver {
   return (
     wsDecorationsPluginKey.getState(state)?.resolver ??
