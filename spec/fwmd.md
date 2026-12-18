@@ -1,6 +1,6 @@
 # FWMD specification (draft 0.1)
 
-FieldWorks Linguistic Markdown (FWMD) is Pandoc Markdown plus a few rules for language, writing systems and glossed examples. Pandoc defines the syntax; FieldWorks and Motif define the meaning. Rules are tagged `R-<level>-<n>`; each names the fixtures in `fixtures/` that exercise it. Diagnostic codes are `fwmd.*` and are produced by both checkers: `filters/fwmd.lua` in check mode (Pandoc, Motif CLI) and `check()` in `markdown-it-fwmd` (editors).
+FieldWorks Markdown (FWMD) is Pandoc Markdown plus a few rules for language, writing systems and glossed examples. Pandoc defines the syntax; FieldWorks and Motif define the meaning. Rules are tagged `R-<level>-<n>`; each names the fixtures in `fixtures/` that exercise it. Diagnostic codes are `fwmd.*` and are produced by both checkers: `filters/fwmd.lua` in check mode (Pandoc, Motif CLI) and `check()` in `markdown-it-fwmd` (editors).
 
 Words MUST, SHOULD and MAY are used in the usual way.
 

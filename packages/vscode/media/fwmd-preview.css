@@ -1,0 +1,68 @@
+/* FieldWorks Markdown (FWMD) styles for VS Code's built-in Markdown preview. */
+
+.example,
+.example-member {
+  margin: 0.8em 0;
+}
+
+.example-member {
+  margin-inline-start: 1.5em;
+}
+
+.example-number,
+.example-letter {
+  color: var(--vscode-descriptionForeground, #6b7280);
+  margin-inline-end: 0.6em;
+}
+
+table.gloss {
+  display: inline-table;
+  vertical-align: top;
+  border-collapse: collapse;
+  margin: 0;
+}
+
+table.gloss tr {
+  background: transparent;
+  border: 0;
+}
+
+table.gloss td {
+  border: 0;
+  padding: 0;
+  padding-inline-end: 0.75em;
+  padding-bottom: 0.1em;
+  white-space: nowrap;
+  text-align: start;
+}
+
+table.gloss tr.ge td,
+table.gloss tr.ps td {
+  color: var(--vscode-descriptionForeground, inherit);
+  opacity: 0.85;
+}
+
+table.gloss tr.ft td,
+table.gloss tr.lt td,
+table.gloss tr.nt td {
+  font-style: italic;
+  white-space: normal;
+}
+
+pre.gloss-invalid {
+  font-family: var(--vscode-editor-font-family, monospace);
+  border: 1px dashed var(--vscode-editorWarning-foreground, #cca700);
+  padding: 6px 10px;
+  margin: 0.8em 0;
+}
+
+/* Isolate inline language/direction spans so RTL runs do not reorder surrounding LTR punctuation. */
+span[lang],
+span[dir] {
+  unicode-bidi: isolate;
+}
+
+/* Right-align RTL blocks and gloss cells cleanly. */
+[dir="rtl"] {
+  text-align: start;
+}

@@ -1,6 +1,6 @@
 # markdown-it-fwmd
 
-A [markdown-it](https://github.com/markdown-it/markdown-it) plugin for FieldWorks Linguistic Markdown (FWMD): interlinear glosses, writing-system spans and divs, and front matter, on top of markdown-it-attrs and markdown-it-bracketed-spans.
+A [markdown-it](https://github.com/markdown-it/markdown-it) plugin for FieldWorks Markdown (FWMD): interlinear glosses, writing-system spans and divs, and front matter, on top of markdown-it-attrs and markdown-it-bracketed-spans.
 
 ## Install
 
@@ -46,7 +46,7 @@ The command-line tool `fwmd-html` renders HTML on stdout with markdown-it `html:
 
 ## Specification
 
-The FWMD rules are in [spec/fwmd.md](https://github.com/johnml1135/Fieldworks-Linguistic-Markdown/blob/main/spec/fwmd.md).
+The FWMD rules are in [spec/fwmd.md](https://github.com/johnml1135/Fieldworks-Markdown/blob/main/spec/fwmd.md).
 
 ## Limitations
 

@@ -1,0 +1,56 @@
+{
+  "name": "fwmd",
+  "publisher": "johnml1135",
+  "displayName": "FieldWorks Markdown",
+  "description": "Multi-language preview, diagnostics, and syntax highlighting for FieldWorks Markdown",
+  "version": "0.1.0",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/johnml1135/Fieldworks-Markdown.git",
+    "directory": "packages/vscode"
+  },
+  "categories": [
+    "Formatters",
+    "Linters",
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:markdown"
+  ],
+  "main": "./dist/extension.cjs",
+  "contributes": {
+    "markdown.markdownItPlugins": true,
+    "markdown.previewStyles": [
+      "./media/fwmd-preview.css"
+    ],
+    "grammars": [
+      {
+        "scopeName": "fwmd.injection",
+        "injectTo": [
+          "text.html.markdown"
+        ],
+        "path": "./syntaxes/fwmd-injection.tmLanguage.json"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "markdown-it-fwmd": "0.2.0"
+  },
+  "devDependencies": {
+    "@types/markdown-it": "^14.1.2",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.100.0",
+    "esbuild": "^0.25.12",
+    "markdown-it": "^14.1.0",
+    "typescript": "^5.6.0"
+  }
+}
