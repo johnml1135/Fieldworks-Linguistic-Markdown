@@ -1,0 +1,562 @@
+import type { Fragment, Mark, Node as PmNode } from 'prosemirror-model';
+import { formatAttrBlock } from './attrs.js';
+import { LineIndex } from './lines.js';
+import type { BlockOrigin, InitialBlockEntry, ParsedDoc } from './parse.js';
+import { SourceMap } from './source-map.js';
+
+export interface TextChange {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+export interface SerializedDoc {
+  doc: PmNode;
+  markdown: string;
+  norm: string;
+  origins: WeakMap<PmNode, BlockOrigin>;
+  blockEntries: InitialBlockEntry[];
+  trailingSep: string;
+  lineIndex: LineIndex;
+  hasBom: boolean;
+  eol: '\n' | '\r\n';
+  blockChanges: TextChange[];
+  readonly sourceMap: SourceMap;
+}
+
+export type SerializePrev = ParsedDoc | SerializedDoc;
+
+function escapeInlineText(text: string, isLineStart: boolean): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\' || c === '`' || c === '*' || c === '_' || c === '<' || c === '[' || c === ']') {
+      out += '\\' + c;
+    } else if (c === '~' && text[i + 1] === '~') {
+      out += '\\~';
+    } else {
+      out += c;
+    }
+  }
+  if (isLineStart && out.length > 0) {
+    if (/^(?:#{1,6}(?:[ \t]|$)|>[ \t]?|[-+*][ \t]|\d+[.)][ \t])/.test(out)) {
+      if (out[0] === '#' || out[0] === '>' || out[0] === '-' || out[0] === '+' || out[0] === '*') {
+        out = '\\' + out;
+      } else {
+        const m = /^(\d+)([.)][ \t])/.exec(out);
+        if (m) out = m[1] + '\\' + m[2] + out.slice(m[0].length);
+      }
+    }
+  }
+  return out;
+}
+
+function escapeCodeSpan(text: string): string {
+  let maxRun = 0;
+  let cur = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '`') {
+      cur++;
+      if (cur > maxRun) maxRun = cur;
+    } else {
+      cur = 0;
+    }
+  }
+  const fence = '`'.repeat(maxRun + 1);
+  const pad = text.startsWith('`') || text.endsWith('`') || (text.length > 1 && text.startsWith(' ') && text.endsWith(' ')) ? ' ' : '';
+  return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+function serializeMarkOpen(mark: Mark): string {
+  switch (mark.type.name) {
+    case 'ws':
+      return '[';
+    case 'link':
+      return '[';
+    case 'em':
+      return '*';
+    case 'strong':
+      return '**';
+    case 'strike':
+      return '~~';
+    case 'code':
+      return '';
+    default:
+      return '';
+  }
+}
+
+function serializeMarkClose(mark: Mark): string {
+  switch (mark.type.name) {
+    case 'ws': {
+      const attrs = formatAttrBlock({
+        id: mark.attrs.id,
+        classes: mark.attrs.classes,
+        via: mark.attrs.via,
+        lang: mark.attrs.lang,
+        dir: mark.attrs.dir,
+        extraAttrs: mark.attrs.extraAttrs,
+      });
+      return `]${attrs}`;
+    }
+    case 'link': {
+      const href = String(mark.attrs.href || '');
+      const title = mark.attrs.title ? ` "${String(mark.attrs.title).replace(/"/g, '\\"')}"` : '';
+      const attrs = formatAttrBlock({
+        id: mark.attrs.id,
+        classes: mark.attrs.classes,
+        guid: mark.attrs.guid,
+        extraAttrs: mark.attrs.extraAttrs,
+      });
+      return `](${href}${title})${attrs}`;
+    }
+    case 'em':
+      return '*';
+    case 'strong':
+      return '**';
+    case 'strike':
+      return '~~';
+    case 'code':
+      return '';
+    default:
+      return '';
+  }
+}
+
+function serializeInline(fragment: Fragment, escapeBlockStart: boolean): string {
+  let out = '';
+  let active: readonly Mark[] = [];
+
+  for (let i = 0; i < fragment.childCount; i++) {
+    const child = fragment.child(i);
+    const nextMarks = child.marks;
+
+    let common = 0;
+    while (common < active.length && common < nextMarks.length && active[common].eq(nextMarks[common])) {
+      common++;
+    }
+
+    for (let k = active.length - 1; k >= common; k--) {
+      out += serializeMarkClose(active[k]);
+    }
+    for (let k = common; k < nextMarks.length; k++) {
+      out += serializeMarkOpen(nextMarks[k]);
+    }
+    active = nextMarks;
+
+    if (child.isText && child.text) {
+      const isCode = active.some((m) => m.type.name === 'code');
+      if (isCode) {
+        out += escapeCodeSpan(child.text);
+      } else {
+        out += escapeInlineText(child.text, escapeBlockStart && out.length === 0);
+      }
+    } else if (child.type.name === 'hard_break') {
+      out += '  \n';
+    } else if (child.type.name === 'raw_html_inline') {
+      out += String(child.attrs.raw || '');
+    } else if (child.type.name === 'image') {
+      const src = String(child.attrs.src || '');
+      const alt = String(child.attrs.alt || '');
+      const title = child.attrs.title ? ` "${String(child.attrs.title).replace(/"/g, '\\"')}"` : '';
+      const attrs = formatAttrBlock({
+        id: child.attrs.id,
+        classes: child.attrs.classes,
+        guid: child.attrs.guid,
+        extraAttrs: child.attrs.extraAttrs,
+      });
+      out += `![${alt}](${src}${title})${attrs}`;
+    }
+  }
+
+  for (let k = active.length - 1; k >= 0; k--) {
+    out += serializeMarkClose(active[k]);
+  }
+  return out;
+}
+
+function serializeBlockList(fragment: Fragment): string {
+  const parts: string[] = [];
+  for (let i = 0; i < fragment.childCount; i++) {
+    parts.push(serializeBlock(fragment.child(i)));
+  }
+  return parts.join('\n\n');
+}
+
+function serializeTableCell(cell: PmNode): string {
+  const parts: string[] = [];
+  for (let i = 0; i < cell.childCount; i++) {
+    const child = cell.child(i);
+    if (child.type.name === 'paragraph') {
+      parts.push(serializeInline(child.content, false).replace(/\|/g, '\\|'));
+    } else {
+      parts.push(serializeBlock(child).replace(/\n+/g, ' ').replace(/\|/g, '\\|'));
+    }
+  }
+  return parts.join(' ');
+}
+
+export function serializeBlock(node: PmNode): string {
+  switch (node.type.name) {
+    case 'front_matter':
+      return String(node.attrs.raw || '');
+
+    case 'paragraph':
+      return serializeInline(node.content, true);
+
+    case 'heading': {
+      const level = Math.max(1, Math.min(6, Number(node.attrs.level) || 1));
+      const text = serializeInline(node.content, false);
+      const attrs = formatAttrBlock({
+        id: node.attrs.id,
+        classes: node.attrs.classes,
+        extraAttrs: node.attrs.extraAttrs,
+      });
+      return attrs ? `${'#'.repeat(level)} ${text} ${attrs}` : `${'#'.repeat(level)} ${text}`;
+    }
+
+    case 'horizontal_rule':
+      return '---';
+
+    case 'raw_html_block':
+      return String(node.attrs.raw || '');
+
+    case 'gloss_block': {
+      const fence = String(node.attrs.fence || '```');
+      const attrs = formatAttrBlock({
+        id: node.attrs.id,
+        classes: node.attrs.classes,
+        extraAttrs: node.attrs.extraAttrs,
+      });
+      const open = attrs ? `${fence}${attrs}` : `${fence}${String(node.attrs.info || '')}`;
+      const raw = String(node.attrs.raw || '');
+      return raw.length > 0 ? `${open}\n${raw}\n${fence}` : `${open}\n${fence}`;
+    }
+
+    case 'code_block': {
+      const text = node.textContent;
+      let fence = String(node.attrs.fence || '');
+      const info = String(node.attrs.info || '');
+      const attrs = formatAttrBlock({
+        id: node.attrs.id,
+        classes: node.attrs.classes,
+        extraAttrs: node.attrs.extraAttrs,
+      });
+      if (!fence && !info && !attrs) {
+        return text
+          .split('\n')
+          .map((l) => (l.length > 0 ? '    ' + l : ''))
+          .join('\n');
+      }
+      if (!fence) fence = '```';
+      const fc = fence[0];
+      while (text.includes(fence)) fence += fc;
+      const open = attrs ? `${fence}${info ? info + ' ' : ''}${attrs}` : `${fence}${info}`;
+      return text.length > 0 ? `${open}\n${text}\n${fence}` : `${open}\n${fence}`;
+    }
+
+    case 'blockquote': {
+      const inner = serializeBlockList(node.content);
+      return inner
+        .split('\n')
+        .map((l) => (l.length > 0 ? '> ' + l : '>'))
+        .join('\n');
+    }
+
+    case 'fenced_div': {
+      const fence = String(node.attrs.fence || ':::');
+      const attrs =
+        formatAttrBlock({
+          id: node.attrs.id,
+          classes: node.attrs.classes,
+          via: node.attrs.via,
+          lang: node.attrs.lang,
+          dir: node.attrs.dir,
+          extraAttrs: node.attrs.extraAttrs,
+        }) || '{}';
+      const inner = serializeBlockList(node.content);
+      return `${fence} ${attrs}\n\n${inner}\n\n${fence}`;
+    }
+
+    case 'bullet_list': {
+      const bullet = String(node.attrs.bullet || '-');
+      const tight = node.attrs.tight !== false;
+      const sep = tight ? '\n' : '\n\n';
+      const items: string[] = [];
+      for (let i = 0; i < node.childCount; i++) {
+        const item = node.child(i);
+        const itemText = serializeBlockList(item.content);
+        const lines = itemText.split('\n');
+        items.push(
+          lines.map((l, idx) => (idx === 0 ? `${bullet} ${l}` : l.length > 0 ? `  ${l}` : '')).join('\n'),
+        );
+      }
+      return items.join(sep);
+    }
+
+    case 'ordered_list': {
+      const order = Number(node.attrs.order) || 1;
+      const tight = node.attrs.tight !== false;
+      const sep = tight ? '\n' : '\n\n';
+      const items: string[] = [];
+      for (let i = 0; i < node.childCount; i++) {
+        const item = node.child(i);
+        const prefix = `${order + i}. `;
+        const pad = ' '.repeat(prefix.length);
+        const itemText = serializeBlockList(item.content);
+        const lines = itemText.split('\n');
+        items.push(
+          lines.map((l, idx) => (idx === 0 ? `${prefix}${l}` : l.length > 0 ? `${pad}${l}` : '')).join('\n'),
+        );
+      }
+      return items.join(sep);
+    }
+
+    case 'table': {
+      const rows: string[] = [];
+      for (let r = 0; r < node.childCount; r++) {
+        const row = node.child(r);
+        const cells: string[] = [];
+        const aligns: (string | null)[] = [];
+        for (let c = 0; c < row.childCount; c++) {
+          const cell = row.child(c);
+          cells.push(serializeTableCell(cell));
+          if (r === 0) {
+            const span = Math.max(1, Number(cell.attrs.colspan) || 1);
+            const a = cell.attrs.align;
+            const normAlign = a === 'left' || a === 'center' || a === 'right' ? a : null;
+            for (let s = 0; s < span; s++) aligns.push(normAlign);
+          }
+        }
+        rows.push(`| ${cells.join(' | ')} |`);
+        if (r === 0) {
+          const seps = aligns.map((a) =>
+            a === 'left' ? ':---' : a === 'center' ? ':---:' : a === 'right' ? '---:' : '---',
+          );
+          rows.push(`| ${seps.join(' | ')} |`);
+        }
+      }
+      return rows.join('\n');
+    }
+
+    default:
+      return node.textContent;
+  }
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function computeBlockChanges(
+  prev: SerializePrev,
+  prevNorm: string,
+  newNorm: string,
+  newEntries: readonly InitialBlockEntry[],
+  newSeps: readonly string[],
+  newTrailingSep: string,
+  eol: '\n' | '\r\n',
+): TextChange[] {
+  const oldEntries = prev.blockEntries;
+  const oldLen = oldEntries.length;
+  const newLen = newEntries.length;
+
+  let prefixCount = 0;
+  while (
+    prefixCount < oldLen &&
+    prefixCount < newLen &&
+    oldEntries[prefixCount].node === newEntries[prefixCount].node &&
+    oldEntries[prefixCount].raw === newEntries[prefixCount].raw &&
+    (prefixCount === 0
+      ? oldEntries[0].mdNormFrom === newEntries[0].mdNormFrom
+      : prevNorm.slice(oldEntries[prefixCount - 1].mdNormTo, oldEntries[prefixCount].mdNormFrom) ===
+        newSeps[prefixCount])
+  ) {
+    prefixCount++;
+  }
+
+  if (prefixCount === oldLen && prefixCount === newLen && prev.trailingSep === newTrailingSep) {
+    return [];
+  }
+
+  let suffixCount = 0;
+  while (
+    suffixCount < oldLen - prefixCount &&
+    suffixCount < newLen - prefixCount &&
+    oldEntries[oldLen - 1 - suffixCount].node === newEntries[newLen - 1 - suffixCount].node &&
+    oldEntries[oldLen - 1 - suffixCount].raw === newEntries[newLen - 1 - suffixCount].raw &&
+    (suffixCount === 0
+      ? prev.trailingSep === newTrailingSep
+      : prevNorm.slice(
+          oldEntries[oldLen - 1 - suffixCount].mdNormTo,
+          oldEntries[oldLen - suffixCount].mdNormFrom,
+        ) === newSeps[newLen - suffixCount])
+  ) {
+    suffixCount++;
+  }
+
+  const oldStartNorm =
+    prefixCount === 0
+      ? 0
+      : prefixCount < oldLen
+        ? oldEntries[prefixCount - 1].mdNormTo
+        : oldEntries[oldLen - 1].mdNormTo;
+  const oldEndNorm =
+    suffixCount === 0
+      ? prevNorm.length
+      : oldEntries[oldLen - suffixCount].mdNormFrom;
+
+  const newStartNorm =
+    prefixCount === 0
+      ? 0
+      : prefixCount < newLen
+        ? newEntries[prefixCount - 1].mdNormTo
+        : newEntries[newLen - 1].mdNormTo;
+  const newEndNorm =
+    suffixCount === 0
+      ? newNorm.length
+      : newEntries[newLen - suffixCount].mdNormFrom;
+
+  // Narrow by common UTF-16 prefix and suffix inside the changed span
+  let oStart = oldStartNorm;
+  let oEnd = oldEndNorm;
+  let nStart = newStartNorm;
+  let nEnd = newEndNorm;
+
+  while (oStart < oEnd && nStart < nEnd && prevNorm.charCodeAt(oStart) === newNorm.charCodeAt(nStart)) {
+    oStart++;
+    nStart++;
+  }
+  if (oStart > oldStartNorm && isLowSurrogate(prevNorm.charCodeAt(oStart))) {
+    oStart--;
+    nStart--;
+  }
+
+  while (oEnd > oStart && nEnd > nStart && prevNorm.charCodeAt(oEnd - 1) === newNorm.charCodeAt(nEnd - 1)) {
+    oEnd--;
+    nEnd--;
+  }
+  if (oEnd < oldEndNorm && isHighSurrogate(prevNorm.charCodeAt(oEnd - 1))) {
+    oEnd++;
+    nEnd++;
+  }
+
+  const insertNorm = newNorm.slice(nStart, nEnd);
+  const insert = eol === '\r\n' ? insertNorm.replace(/\n/g, '\r\n') : insertNorm;
+
+  return [
+    {
+      from: prev.lineIndex.normToOrig(oStart),
+      to: prev.lineIndex.normToOrig(oEnd),
+      insert,
+    },
+  ];
+}
+
+export function serializeFwmd(doc: PmNode, prev: SerializePrev): SerializedDoc {
+  const hasBom = prev.hasBom;
+  const eol = prev.eol;
+  const newOrigins = new WeakMap<PmNode, BlockOrigin>();
+  const newEntries: InitialBlockEntry[] = [];
+  const newSeps: string[] = [];
+  const parts: string[] = [];
+
+  const hasFrontMatter = doc.childCount > 0 && doc.child(0).type.name === 'front_matter';
+  const prevFirstBody =
+    prev.doc.childCount > 0
+      ? prev.doc.child(0).type.name === 'front_matter'
+        ? prev.doc.childCount > 1
+          ? prev.doc.child(1)
+          : null
+        : prev.doc.child(0)
+      : null;
+
+  let normCursor = 0;
+  let pmCursor = 0;
+
+  for (let i = 0; i < doc.childCount; i++) {
+    const child = doc.child(i);
+    const origin = prev.origins.get(child);
+    let sepBefore = '';
+    let raw = '';
+    let syntheticEmpty = false;
+
+    if (i === 0 && hasFrontMatter) {
+      sepBefore = '';
+      raw = origin ? origin.raw : String(child.attrs.raw || '');
+    } else {
+      const bodyIdx = hasFrontMatter ? i - 1 : i;
+      if (origin) {
+        raw = origin.raw;
+        syntheticEmpty = !!origin.syntheticEmpty;
+        if (bodyIdx === 0) {
+          if (hasFrontMatter) {
+            sepBefore = origin.sepBefore.length > 0 || syntheticEmpty ? origin.sepBefore : '\n\n';
+          } else {
+            sepBefore = prevFirstBody === child ? origin.sepBefore : '';
+          }
+        } else {
+          sepBefore = !syntheticEmpty && origin.sepBefore === '' ? '\n\n' : origin.sepBefore;
+        }
+      } else {
+        raw = serializeBlock(child);
+        if (bodyIdx === 0 && !hasFrontMatter) {
+          sepBefore = '';
+        } else {
+          sepBefore = '\n\n';
+        }
+      }
+    }
+
+    parts.push(sepBefore, raw);
+    newSeps.push(sepBefore);
+    const mdNormFrom = normCursor + sepBefore.length;
+    const mdNormTo = mdNormFrom + raw.length;
+    normCursor = mdNormTo;
+
+    newOrigins.set(child, { raw, sepBefore, ...(syntheticEmpty ? { syntheticEmpty: true } : {}) });
+    newEntries.push({
+      node: child,
+      pmFrom: pmCursor,
+      pmTo: pmCursor + child.nodeSize,
+      mdNormFrom,
+      mdNormTo,
+      raw,
+    });
+    pmCursor += child.nodeSize;
+  }
+
+  const trailingSep = prev.trailingSep;
+  parts.push(trailingSep);
+
+  const norm = parts.join('');
+  const body = eol === '\r\n' ? norm.replace(/\n/g, '\r\n') : norm;
+  const markdown = hasBom ? '\uFEFF' + body : body;
+  const lineIndex = new LineIndex(markdown, norm, hasBom, eol);
+
+  const blockChanges = computeBlockChanges(prev, prev.norm, norm, newEntries, newSeps, trailingSep, eol);
+
+  let cachedSourceMap: SourceMap | undefined;
+  return {
+    doc,
+    markdown,
+    norm,
+    origins: newOrigins,
+    blockEntries: newEntries,
+    trailingSep,
+    lineIndex,
+    hasBom,
+    eol,
+    blockChanges,
+    get sourceMap(): SourceMap {
+      if (!cachedSourceMap) {
+        cachedSourceMap = new SourceMap(newEntries, lineIndex);
+      }
+      return cachedSourceMap;
+    },
+  };
+}

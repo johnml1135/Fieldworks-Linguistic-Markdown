@@ -1,0 +1,373 @@
+import type { Node as PmNode } from 'prosemirror-model';
+import {
+  type EditorState,
+  NodeSelection,
+  Plugin,
+  PluginKey,
+  Selection,
+} from 'prosemirror-state';
+import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
+import { highlightFwmd } from '../highlight.js';
+import { createHighlightedTextarea } from '../highlighted-textarea.js';
+import type { EditorMode } from '../host.js';
+import { parseFwmd } from '../parse.js';
+import { serializeBlock, type SerializePrev } from '../serialize.js';
+
+export interface ActiveTopLevelBlock {
+  index: number;
+  pos: number;
+  node: PmNode;
+}
+
+export interface CurrentSourceState {
+  mode: EditorMode;
+  activeBlock: ActiveTopLevelBlock | null;
+}
+
+export const currentSourcePluginKey = new PluginKey<CurrentSourceState>('fwmd-current-source');
+export const setCurrentSourceModeMeta = 'fwmd-set-current-source-mode';
+
+interface FocusSnapshot {
+  selectionStart: number | null;
+  selectionEnd: number | null;
+  selectionDirection: 'forward' | 'backward' | 'none' | null;
+  scrollTop: number;
+}
+
+interface ActiveWidgetController {
+  commit: (preserveFocus?: boolean) => boolean;
+  restoreFocus: (snapshot: FocusSnapshot) => void;
+  setEditable: (editable: boolean) => void;
+  destroy: () => void;
+}
+
+const activeWidgets = new WeakMap<EditorView, ActiveWidgetController>();
+const widgetDestroyers = new WeakMap<Node, () => void>();
+
+function hashBlockText(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 5381;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 = Math.imul(h2, 33) ^ c;
+  }
+  return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+}
+
+/**
+ * Returns the top-level body block (ignoring `front_matter`) containing the selection.
+ */
+export function getActiveTopLevelBlock(state: EditorState): ActiveTopLevelBlock | null {
+  const { doc, selection } = state;
+  const { $from } = selection;
+
+  if ($from.depth >= 1) {
+    const targetPos = $from.before(1);
+    let pos = 0;
+    for (let i = 0; i < doc.childCount; i++) {
+      const child = doc.child(i);
+      if (pos === targetPos) {
+        if (child.type.name === 'front_matter') return null;
+        return { index: i, pos, node: child };
+      }
+      pos += child.nodeSize;
+    }
+    return null;
+  }
+
+  let pos = 0;
+  for (let i = 0; i < doc.childCount; i++) {
+    const child = doc.child(i);
+    const end = pos + child.nodeSize;
+    if (child.type.name !== 'front_matter') {
+      if (
+        (selection instanceof NodeSelection && selection.from === pos) ||
+        (selection.from >= pos && selection.from < end) ||
+        (i === doc.childCount - 1 && selection.from === end)
+      ) {
+        return { index: i, pos, node: child };
+      }
+    }
+    pos = end;
+  }
+  return null;
+}
+
+export function commitCurrentSourceOnView(
+  view: EditorView,
+  options: { preserveFocus?: boolean } = {},
+): boolean {
+  const ctrl = activeWidgets.get(view);
+  if (!ctrl) return true;
+  return ctrl.commit(options.preserveFocus ?? false);
+}
+
+function getBlockMarkdown(node: PmNode, serialized: SerializePrev | null): string {
+  const origin = serialized?.origins.get(node);
+  if (origin && !origin.syntheticEmpty) return origin.raw;
+  if (origin?.syntheticEmpty) return '';
+  return serializeBlock(node);
+}
+
+function extractBodyBlocks(doc: PmNode): PmNode[] {
+  const blocks: PmNode[] = [];
+  for (let i = 0; i < doc.childCount; i++) {
+    const child = doc.child(i);
+    if (child.type.name !== 'front_matter') {
+      blocks.push(child);
+    }
+  }
+  return blocks;
+}
+
+export interface CurrentSourcePluginOptions {
+  initialMode?: EditorMode;
+  isEditable: () => boolean;
+  subscribeEditable?: (cb: () => void) => () => void;
+  getSerialized: () => SerializePrev | null;
+  onExitToRich?: () => void;
+}
+
+export function currentSourcePlugin(
+  options: CurrentSourcePluginOptions,
+): Plugin<CurrentSourceState> {
+  return new Plugin<CurrentSourceState>({
+    key: currentSourcePluginKey,
+    state: {
+      init(_config, instance) {
+        const mode = options.initialMode ?? 'rich';
+        return {
+          mode,
+          activeBlock: mode === 'current' ? getActiveTopLevelBlock(instance) : null,
+        };
+      },
+      apply(tr, prev, _oldState, newState) {
+        const nextMode = tr.getMeta(setCurrentSourceModeMeta) as EditorMode | undefined;
+        const mode = nextMode ?? prev.mode;
+        if (mode !== 'current') {
+          if (prev.mode !== mode || prev.activeBlock !== null) {
+            return { mode, activeBlock: null };
+          }
+          return prev;
+        }
+        if (nextMode !== undefined || tr.docChanged || tr.selectionSet) {
+          return { mode, activeBlock: getActiveTopLevelBlock(newState) };
+        }
+        return prev;
+      },
+    },
+    props: {
+      decorations(state) {
+        const ps = currentSourcePluginKey.getState(state);
+        if (!ps || ps.mode !== 'current' || !ps.activeBlock) return null;
+
+        const { index, pos, node } = ps.activeBlock;
+        const initialRaw = getBlockMarkdown(node, options.getSerialized());
+
+        const hiddenDeco = Decoration.node(pos, pos + node.nodeSize, {
+          class: 'fwmd-current-source-hidden',
+        });
+
+        const widgetDeco = Decoration.widget(
+          pos,
+          (view, getPos) => {
+            const doc = view.dom.ownerDocument;
+            const card = doc.createElement('div');
+            card.className = 'fwmd-current-source-card';
+
+            const header = doc.createElement('div');
+            header.className = 'fwmd-current-source-header';
+            const label = doc.createElement('span');
+            label.textContent = 'Markdown';
+            const hint = doc.createElement('span');
+            hint.className = 'fwmd-current-source-hint';
+            hint.textContent = 'Esc or click outside to apply';
+            header.appendChild(label);
+            header.appendChild(hint);
+
+            const errorEl = doc.createElement('div');
+            errorEl.className = 'fwmd-current-source-error';
+            errorEl.hidden = true;
+
+            let committed = false;
+
+            const exitToRich = () => {
+              if (options.onExitToRich) {
+                options.onExitToRich();
+              } else {
+                view.dispatch(view.state.tr.setMeta(setCurrentSourceModeMeta, 'rich'));
+                view.focus();
+              }
+            };
+
+            const commit = (preserveFocus = false): boolean => {
+              if (committed) return true;
+              const nextRaw = hlHandle.getValue();
+              if (nextRaw === initialRaw) {
+                committed = true;
+                errorEl.hidden = true;
+                return true;
+              }
+              if (!options.isEditable()) return true;
+
+              const parsed = parseFwmd(nextRaw);
+              if (!parsed.ok) {
+                errorEl.textContent = parsed.message;
+                errorEl.hidden = false;
+                hlHandle.textarea.focus();
+                return false;
+              }
+
+              const blocks = extractBodyBlocks(parsed.doc);
+              if (blocks.length === 0) {
+                errorEl.textContent = 'Block must contain valid Markdown content.';
+                errorEl.hidden = false;
+                hlHandle.textarea.focus();
+                return false;
+              }
+
+              const savedFocus: FocusSnapshot | null =
+                preserveFocus && doc.activeElement === hlHandle.textarea
+                  ? {
+                      selectionStart: hlHandle.textarea.selectionStart,
+                      selectionEnd: hlHandle.textarea.selectionEnd,
+                      selectionDirection: hlHandle.textarea.selectionDirection,
+                      scrollTop: hlHandle.textarea.scrollTop,
+                    }
+                  : null;
+
+              errorEl.hidden = true;
+              committed = true;
+
+              const currentPos = getPos();
+              if (currentPos === undefined) return true;
+              const currentNode = view.state.doc.nodeAt(currentPos);
+              if (!currentNode) return true;
+
+              let tr = view.state.tr.replaceWith(
+                currentPos,
+                currentPos + currentNode.nodeSize,
+                blocks,
+              );
+              const nextSel = blocks[0].isAtom
+                ? NodeSelection.create(tr.doc, currentPos)
+                : Selection.near(tr.doc.resolve(Math.min(currentPos + 1, tr.doc.content.size)));
+              tr = tr.setSelection(nextSel);
+              view.dispatch(tr);
+
+              if (savedFocus) {
+                activeWidgets.get(view)?.restoreFocus(savedFocus);
+              }
+              return true;
+            };
+
+            const hlHandle = createHighlightedTextarea({
+              doc,
+              className: 'fwmd-current-source-input',
+              readOnly: !options.isEditable(),
+              autoResize: true,
+              minRows: 2,
+              highlight: highlightFwmd,
+              onInput() {
+                committed = false;
+                errorEl.hidden = true;
+              },
+              onBlur() {
+                commit(false);
+              },
+              onKeyDown(e) {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (commit(false)) {
+                    exitToRich();
+                  }
+                } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (commit(false)) {
+                    exitToRich();
+                  }
+                }
+              },
+            });
+            hlHandle.setValue(initialRaw);
+
+            card.appendChild(header);
+            card.appendChild(hlHandle.wrapper);
+            card.appendChild(errorEl);
+
+            const ctrl: ActiveWidgetController = {
+              commit,
+              restoreFocus(snapshot) {
+                hlHandle.textarea.focus();
+                if (snapshot.selectionStart !== null && snapshot.selectionEnd !== null) {
+                  hlHandle.textarea.setSelectionRange(
+                    snapshot.selectionStart,
+                    snapshot.selectionEnd,
+                    snapshot.selectionDirection ?? undefined,
+                  );
+                }
+                hlHandle.textarea.scrollTop = snapshot.scrollTop;
+                hlHandle.autoSize();
+                hlHandle.syncScroll();
+              },
+              setEditable(editable) {
+                hlHandle.setReadOnly(!editable);
+              },
+              destroy() {
+                hlHandle.destroy();
+                if (activeWidgets.get(view) === ctrl) {
+                  activeWidgets.delete(view);
+                }
+              },
+            };
+            activeWidgets.set(view, ctrl);
+            widgetDestroyers.set(card, () => ctrl.destroy());
+
+            setTimeout(() => hlHandle.autoSize(), 0);
+            return card;
+          },
+          {
+            side: -1,
+            key: `fwmd-cs-${index}-${initialRaw.length}-${hashBlockText(initialRaw)}`,
+            stopEvent(event) {
+              if (
+                event.type === 'keydown' &&
+                event instanceof KeyboardEvent &&
+                event.altKey &&
+                (event.key === '/' || event.code === 'Slash')
+              ) {
+                return false;
+              }
+              return true;
+            },
+            ignoreMutation: () => true,
+            destroy(dom) {
+              const destroyWidget = widgetDestroyers.get(dom);
+              if (destroyWidget) {
+                widgetDestroyers.delete(dom);
+                destroyWidget();
+              }
+            },
+          },
+        );
+
+        return DecorationSet.create(state.doc, [hiddenDeco, widgetDeco]);
+      },
+    },
+    view(editorView) {
+      const unsub = options.subscribeEditable?.(() => {
+        activeWidgets.get(editorView)?.setEditable(options.isEditable());
+      });
+      return {
+        destroy() {
+          unsub?.();
+          activeWidgets.get(editorView)?.destroy();
+        },
+      };
+    },
+  });
+}

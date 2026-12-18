@@ -8,8 +8,8 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "npm run build --workspace=markdown-it-fwmd && npm run build --workspace=fwmd",
-    "typecheck": "npm run typecheck --workspace=fwmd",
-    "test": "npm test --workspace=markdown-it-fwmd && npm test --workspace=fwmd"
+    "build": "npm run build --workspace=markdown-it-fwmd && npm run build --workspace=@fwmd/editor && npm run build --workspace=fwmd",
+    "typecheck": "npm run typecheck --workspace=@fwmd/editor && npm run typecheck --workspace=fwmd",
+    "test": "npm test --workspace=markdown-it-fwmd && npm test --workspace=@fwmd/editor && npm test --workspace=fwmd"
   }
 }

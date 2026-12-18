@@ -2,7 +2,7 @@
   "name": "fwmd",
   "publisher": "johnml1135",
   "displayName": "FieldWorks Markdown",
-  "description": "Multi-language preview, diagnostics, and syntax highlighting for FieldWorks Markdown",
+  "description": "Multi-language preview, WYSIWYG live editor, diagnostics, and syntax highlighting for FieldWorks Markdown",
   "version": "0.1.0",
   "license": "MIT",
   "engines": {
@@ -19,10 +19,109 @@
     "Programming Languages"
   ],
   "activationEvents": [
-    "onLanguage:markdown"
+    "onLanguage:markdown",
+    "onCustomEditor:fwmd.liveEditor"
   ],
   "main": "./dist/extension.cjs",
   "contributes": {
+    "customEditors": [
+      {
+        "viewType": "fwmd.liveEditor",
+        "displayName": "FieldWorks Markdown Editor",
+        "priority": "option",
+        "selector": [
+          {
+            "filenamePattern": "*.fw.md"
+          },
+          {
+            "filenamePattern": "*.md"
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "fwmd.openLive",
+        "title": "FieldWorks Markdown: Open in Live Editor",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "fwmd.openText",
+        "title": "FieldWorks Markdown: Open as Plain Text",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "fwmd.toggleVernacular",
+        "title": "FieldWorks Markdown: Toggle Vernacular Span"
+      },
+      {
+        "command": "fwmd.toggleAnalysis",
+        "title": "FieldWorks Markdown: Toggle Analysis Span"
+      },
+      {
+        "command": "fwmd.exitSpan",
+        "title": "FieldWorks Markdown: Exit Writing-System Span"
+      },
+      {
+        "command": "fwmd.insertGloss",
+        "title": "FieldWorks Markdown: Insert Interlinear Example"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "fwmd.openLive",
+          "when": "resourceLangId == markdown && activeCustomEditorId != fwmd.liveEditor",
+          "group": "navigation"
+        },
+        {
+          "command": "fwmd.openText",
+          "when": "activeCustomEditorId == fwmd.liveEditor",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "fwmd.openLive",
+          "when": "resourceLangId == markdown"
+        },
+        {
+          "command": "fwmd.openText",
+          "when": "activeCustomEditorId == fwmd.liveEditor"
+        },
+        {
+          "command": "fwmd.toggleVernacular",
+          "when": "activeCustomEditorId == fwmd.liveEditor"
+        },
+        {
+          "command": "fwmd.toggleAnalysis",
+          "when": "activeCustomEditorId == fwmd.liveEditor"
+        },
+        {
+          "command": "fwmd.exitSpan",
+          "when": "activeCustomEditorId == fwmd.liveEditor"
+        },
+        {
+          "command": "fwmd.insertGloss",
+          "when": "activeCustomEditorId == fwmd.liveEditor"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "FieldWorks Markdown",
+      "properties": {
+        "fwmd.fontSizeScales": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0.1,
+            "maximum": 5
+          },
+          "description": "Font size scale multipliers keyed by BCP 47 language tag for the live editor (e.g., { \"ar\": 1.25 })."
+        }
+      }
+    },
     "markdown.markdownItPlugins": true,
     "markdown.previewStyles": [
       "./media/fwmd-preview.css"
@@ -39,18 +138,27 @@
   },
   "scripts": {
     "build": "node build.mjs",
-    "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "build:tests": "node build.mjs --tests",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:electron": "npm run build:tests && vscode-test",
+    "package": "npm run build && vsce package --no-dependencies"
   },
   "dependencies": {
+    "@fwmd/editor": "0.1.0",
     "markdown-it-fwmd": "0.2.0"
   },
   "devDependencies": {
     "@types/markdown-it": "^14.1.2",
+    "@types/mocha": "^10.0.10",
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.100.0",
+    "@vscode/test-cli": "^0.0.16",
+    "@vscode/test-electron": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.25.12",
     "markdown-it": "^14.1.0",
+    "mocha": "^12.0.3",
     "typescript": "^5.6.0"
   }
 }

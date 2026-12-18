@@ -1,0 +1,739 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const pkgRoot = resolve(__dirname, '..');
+const webviewJs = pathToFileURL(join(pkgRoot, 'dist/webview.js')).href;
+const webviewCss = pathToFileURL(join(pkgRoot, 'dist/webview.css')).href;
+
+function findChrome() {
+  if (process.env.CHROME_PATH && existsSync(process.env.CHROME_PATH)) {
+    return process.env.CHROME_PATH;
+  }
+  const pwCache = join(homedir(), '.cache/ms-playwright');
+  if (existsSync(pwCache)) {
+    const dirs = readdirSync(pwCache)
+      .filter((d) => d.startsWith('chromium-'))
+      .sort()
+      .reverse();
+    for (const d of dirs) {
+      const candidate = join(pwCache, d, 'chrome-linux64/chrome');
+      if (existsSync(candidate)) return candidate;
+      const legacy = join(pwCache, d, 'chrome-linux/chrome');
+      if (existsSync(legacy)) return legacy;
+    }
+  }
+  for (const bin of ['chromium', 'chromium-browser', 'google-chrome']) {
+    try {
+      const found = execFileSync('which', [bin], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      if (found && existsSync(found)) return found;
+    } catch {
+      // keep searching
+    }
+  }
+  return null;
+}
+
+const SAMPLE_DOC = [
+  '---',
+  'fwmd: 1',
+  'vernacular: seh',
+  'analysis: en',
+  'writing-systems:',
+  '  seh:',
+  '    name: Sena',
+  '    font: DejaVu Serif',
+  '    direction: ltr',
+  '  ar:',
+  '    name: Arabic',
+  '    font: DejaVu Sans',
+  '    direction: rtl',
+  '  en:',
+  '    name: English',
+  '    font: sans-serif',
+  '    direction: ltr',
+  '---',
+  '',
+  '## Geometry Test',
+  '',
+  'In Sena, the past prefix attaches before the root, as in [ndapalita]{.v} and Arabic [كتاب]{lang=ar}.',
+  '',
+  '```{.gloss #ex-sena}',
+  '\\tx-seh  ndapalita          bukhu  izolo      pa    msika   mkulu  kwene',
+  '\\mb-seh  nda- pa-  lit  -a  bukhu  izolo      pa    msika   m-kulu kwene',
+  '\\ge-en   1SG- PST- buy  -FV book   yesterday  at    market  3-big  very',
+  '\\ps-en   pro- tns- v    -sfx n     adv        prep  n       cl-adj adv',
+  "\\ft-en   'I bought a book yesterday at the very big market.'",
+  '```',
+  '',
+  '```{.gloss #ex-ar}',
+  '\\tx-ar   قَرَأْتُ  كِتَابًا',
+  '\\mb-ar   قَرَأْتُ  كِتَابًا',
+  '\\ge-en   read.PST  book.ACC',
+  "\\ft-en   'I read a book.'",
+  '```',
+  '',
+  '| Allomorph | Environment | Gloss | Example |',
+  '| :--- | :--- | :---: | :--- |',
+  '| nda- | First person singular | 1SG | [ndapalita]{.v} |',
+  '| pa- | Past tense prefix | PST | [ndapalita]{.v} |',
+  '',
+  '::: {lang=ar dir=rtl}',
+  'تكتب هنا فقرة باللغة العربية',
+  ':::',
+  '',
+].join('\n');
+
+function buildHarnessHtml({ editable = true, nativeSource = false } = {}) {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="stylesheet" href="${webviewCss}" />
+<style>html, body { margin: 0; padding: 0; background: #fff; color: #1f1f1f; }</style>
+<script>
+  window.__errors = [];
+  window.__sent = [];
+  window.__ready = false;
+  window.addEventListener('error', (e) => window.__errors.push(String(e.message || e.error)));
+  window.addEventListener('unhandledrejection', (e) => window.__errors.push(String(e.reason)));
+  window.acquireVsCodeApi = () => ({
+    postMessage(msg) {
+      window.__sent.push(msg);
+      if (msg.type === 'ready') {
+        setTimeout(() => {
+          window.postMessage({
+            type: 'init',
+            text: ${JSON.stringify(SAMPLE_DOC)},
+            editable: ${editable},
+            nativeSource: ${nativeSource},
+            writingSystems: { ar: { fontSizeScale: 1.2 } },
+            diagnostics: [],
+            diagnosticsVersion: 0,
+            customBlockLanguages: []
+          }, '*');
+          setTimeout(() => { window.__ready = true; }, 120);
+        }, 10);
+      }
+    },
+    getState() { return undefined; },
+    setState() {}
+  });
+</script>
+</head>
+<body class="vscode-light">
+  <div id="app"></div>
+  <script src="${webviewJs}"></script>
+</body>
+</html>`;
+}
+
+class CdpClient {
+  constructor(ws) {
+    this.ws = ws;
+    this.nextId = 1;
+    this.pending = new Map();
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      }
+    });
+  }
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  async eval(expression) {
+    const res = await this.send('Runtime.evaluate', {
+      expression: `(async () => { ${expression} })()`,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
+    }
+    return res.result?.value;
+  }
+  close() {
+    this.ws.close();
+  }
+}
+
+async function launchChrome(chromePath, homeDir) {
+  return new Promise((resolvePromise, reject) => {
+    const proc = spawn(
+      chromePath,
+      [
+        '--headless=old',
+        '--no-sandbox',
+        '--disable-gpu',
+        '--disable-dev-shm-usage',
+        '--disable-crash-reporter',
+        '--remote-debugging-port=0',
+        'about:blank',
+      ],
+      { env: { ...process.env, HOME: homeDir }, stdio: ['ignore', 'ignore', 'pipe'] },
+    );
+    let stderr = '';
+    const timer = setTimeout(() => {
+      proc.kill('SIGKILL');
+      reject(new Error(`Timed out waiting for Chrome DevTools:\n${stderr.slice(-500)}`));
+    }, 15_000);
+    proc.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+      const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (m) {
+        clearTimeout(timer);
+        resolvePromise({ proc, browserWsUrl: m[1] });
+      }
+    });
+    proc.on('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Chrome exited early (${code}):\n${stderr.slice(-500)}`));
+    });
+  });
+}
+
+async function openPage(browserWsUrl, htmlUrl, width, height) {
+  const bws = new WebSocket(browserWsUrl);
+  await new Promise((res, rej) => {
+    bws.addEventListener('open', res, { once: true });
+    bws.addEventListener('error', rej, { once: true });
+  });
+  const browser = new CdpClient(bws);
+  const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
+  const httpBase = browserWsUrl.replace(/^ws:\/\//, 'http://').replace(/\/devtools\/.*$/, '');
+  const targets = await (await fetch(`${httpBase}/json/list`)).json();
+  const pageTarget = targets.find((t) => t.id === targetId);
+  assert.ok(pageTarget?.webSocketDebuggerUrl, 'expected page WebSocket URL');
+
+  const pws = new WebSocket(pageTarget.webSocketDebuggerUrl);
+  await new Promise((res, rej) => {
+    pws.addEventListener('open', res, { once: true });
+    pws.addEventListener('error', rej, { once: true });
+  });
+  const page = new CdpClient(pws);
+  await page.send('Page.enable');
+  await page.send('Runtime.enable');
+  await page.send('Emulation.setDeviceMetricsOverride', {
+    width,
+    height,
+    deviceScaleFactor: 1,
+    mobile: width <= 440,
+  });
+  await page.send('Page.navigate', { url: htmlUrl });
+
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    const ready = await page.eval('return Boolean(window.__ready);').catch(() => false);
+    if (ready) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  const errors = await page.eval('return window.__errors;');
+  assert.deepEqual(errors, [], 'expected zero uncaught JS errors on mount');
+  return {
+    page,
+    async close() {
+      page.close();
+      await browser.send('Target.closeTarget', { targetId }).catch(() => {});
+      browser.close();
+    },
+  };
+}
+
+const chromePath = findChrome();
+const distReady = existsSync(join(pkgRoot, 'dist/webview.js')) && existsSync(join(pkgRoot, 'dist/webview.css'));
+const skipReason = !chromePath
+  ? 'Chromium not found'
+  : !distReady
+    ? 'dist/webview.{js,css} not built'
+    : undefined;
+
+let tmpDir;
+let chromeProc;
+let browserWsUrl;
+let editUrl;
+let readonlyUrl;
+let nativeSourceUrl;
+
+before(async () => {
+  if (skipReason) return;
+  tmpDir = mkdtempSync(join(tmpdir(), 'fwmd-geom-'));
+  const homeDir = join(tmpDir, 'home');
+  mkdirSync(homeDir, { recursive: true });
+  const editFile = join(tmpDir, 'edit.html');
+  const roFile = join(tmpDir, 'readonly.html');
+  const nsFile = join(tmpDir, 'native-source.html');
+  writeFileSync(editFile, buildHarnessHtml({ editable: true }));
+  writeFileSync(roFile, buildHarnessHtml({ editable: false }));
+  writeFileSync(nsFile, buildHarnessHtml({ editable: true, nativeSource: true }));
+  editUrl = pathToFileURL(editFile).href;
+  readonlyUrl = pathToFileURL(roFile).href;
+  nativeSourceUrl = pathToFileURL(nsFile).href;
+  const launched = await launchChrome(chromePath, homeDir);
+  chromeProc = launched.proc;
+  browserWsUrl = launched.browserWsUrl;
+});
+
+after(() => {
+  if (chromeProc) chromeProc.kill('SIGKILL');
+  if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
+});
+
+const HELPERS = `
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const isVisible = (el) => {
+    if (!el) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const rect = (el) => {
+    const r = el.getBoundingClientRect();
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+  };
+  const overlaps = (a, b) => a.right > b.left + 1 && a.left < b.right - 1 && a.bottom > b.top + 1 && a.top < b.bottom - 1;
+`;
+
+test('desktop (1120px): single toolbar row, modes, Aa drawer, Alt+/ menu search, no overlap', { skip: skipReason }, async () => {
+  const { page, close } = await openPage(browserWsUrl, editUrl, 1120, 820);
+  try {
+    const initial = await page.eval(`
+      ${HELPERS}
+      const main = document.querySelector('.fwmd-toolbar-main');
+      const fm = document.querySelector('.fwmd-frontmatter');
+      const btns = [...main.querySelectorAll('button')].filter(isVisible).map((b) => ({
+        text: (b.textContent || b.getAttribute('aria-label') || '').trim(),
+        r: rect(b),
+      }));
+      const pairOverlaps = [];
+      for (let i = 0; i < btns.length; i++) {
+        for (let j = i + 1; j < btns.length; j++) {
+          if (overlaps(btns[i].r, btns[j].r)) pairOverlaps.push([btns[i].text, btns[j].text]);
+        }
+      }
+      const rtlGloss = document.querySelector('.fwmd-gloss.is-rtl');
+      const rtlNum = rtlGloss?.querySelector('.fwmd-gloss-num, .fwmd-ex-num');
+      const rtlToggle = rtlGloss?.querySelector('.fwmd-gloss-raw-toggle');
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        mainHeight: rect(main).height,
+        fmVisible: isVisible(fm),
+        btnCount: btns.length,
+        outOfBounds: btns.filter((b) => b.r.left < -0.5 || b.r.right > 1120.5).map((b) => b.text),
+        pairOverlaps,
+        rtlOverlap: rtlNum && rtlToggle ? overlaps(rect(rtlNum), rect(rtlToggle)) : false,
+      };
+    `);
+    assert.ok(initial.scrollWidth <= 1121, `horizontal overflow: ${initial.scrollWidth}`);
+    assert.ok(initial.mainHeight <= 52, `toolbar wrapped to ${initial.mainHeight}px`);
+    assert.equal(initial.fmVisible, false, 'inline frontmatter strip should be hidden when toolbar is shown');
+    assert.ok(initial.btnCount >= 10, `expected >=10 visible toolbar buttons, got ${initial.btnCount}`);
+    assert.deepEqual(initial.outOfBounds, [], 'toolbar buttons overflow viewport');
+    assert.deepEqual(initial.pairOverlaps, [], 'toolbar buttons overlap each other');
+    assert.equal(initial.rtlOverlap, false, 'RTL gloss Source toggle overlaps example number');
+
+    // Click Aa to expand Gmail-style formatting row
+    const aa = await page.eval(`
+      ${HELPERS}
+      const btn = [...document.querySelectorAll('.fwmd-toolbar button')].find((b) => b.textContent?.trim() === 'Aa');
+      btn.click();
+      await wait(50);
+      const row = document.querySelector('.fwmd-toolbar-format-row');
+      const visible = isVisible(row);
+      const rowBtns = [...row.querySelectorAll('button')].filter(isVisible).length;
+      btn.click();
+      await wait(30);
+      return { visible, rowBtns, hiddenAfter: !isVisible(row) };
+    `);
+    assert.equal(aa.visible, true, 'Aa row should expand');
+    assert.ok(aa.rowBtns >= 8, `expected >=8 formatting buttons in Aa row, got ${aa.rowBtns}`);
+    assert.equal(aa.hiddenAfter, true, 'Aa row should collapse on second click');
+
+    // Click Menus to open Alt+/ search popover
+    const search = await page.eval(`
+      ${HELPERS}
+      const btn = [...document.querySelectorAll('.fwmd-toolbar button')].find((b) => b.textContent?.includes('Menus'));
+      btn.click();
+      await wait(60);
+      const inp = document.querySelector('.fwmd-menu-search input, input[placeholder*="Search menus"]');
+      inp.value = 'table';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      await wait(40);
+      const popover = inp.closest('.fwmd-menu-search, .fwmd-menu-search-popover');
+      const items = [...popover.querySelectorAll('button, [role="option"]')].filter(isVisible).length;
+      const pr = rect(popover);
+      inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await wait(30);
+      return { items, inBounds: pr.left >= 0 && pr.right <= 1120 && pr.height > 40 };
+    `);
+    assert.ok(search.items >= 1, 'menu search should return matching table actions');
+    assert.equal(search.inBounds, true, 'menu search popover should fit inside viewport');
+
+    // Toggle Current -> Source -> Rich
+    const modes = await page.eval(`
+      ${HELPERS}
+      const clickMode = async (label) => {
+        const b = [...document.querySelectorAll('.fwmd-toolbar button')].find((x) => x.innerText?.trim() === label);
+        b.click();
+        await wait(80);
+      };
+      const divEl = document.querySelector('.fwmd-div');
+      const divBorderStyle = divEl ? getComputedStyle(divEl).borderStyle : '';
+      const divLabel = divEl ? divEl.getAttribute('data-fwmd-label') : '';
+
+      await clickMode('Current');
+      const currentInput = document.querySelector('.fwmd-current-source-input');
+      const currentVisible = isVisible(currentInput);
+      const currentSyntaxSpans = document.querySelectorAll('.fwmd-current-source-card .fwmd-code-highlight span').length;
+
+      await clickMode('Source');
+      const fullSrc = document.querySelector('.fwmd-full-source');
+      const sourceVisible = isVisible(fullSrc);
+      const sourceScrollTop = fullSrc?.scrollTop ?? -1;
+      const sourceSyntaxSpans = document.querySelectorAll('.fwmd-full-source-wrap .fwmd-code-highlight span').length;
+      const pmHidden = !isVisible(document.querySelector('.fwmd-pm'));
+
+      await clickMode('Rich');
+      const pmBack = isVisible(document.querySelector('.fwmd-pm'));
+      return {
+        divBorderStyle,
+        divLabel,
+        currentVisible,
+        currentSyntaxSpans,
+        sourceVisible,
+        sourceScrollTop,
+        sourceSyntaxSpans,
+        pmHidden,
+        pmBack,
+      };
+    `);
+    assert.equal(modes.divBorderStyle.includes('dashed'), false, 'fenced_div must not use dashed border');
+    assert.ok(modes.divLabel && modes.divLabel.includes('RTL'), `expected RTL language label on fenced_div, got ${modes.divLabel}`);
+    assert.equal(modes.currentVisible, true, 'Current mode should render inline Markdown textarea');
+    assert.ok(modes.currentSyntaxSpans > 0, 'Current mode should render syntax-highlighted spans');
+    assert.equal(modes.sourceVisible, true, 'Source mode should render full source textarea');
+    assert.equal(modes.sourceScrollTop, 0, 'Source mode should start scrolled to top');
+    assert.ok(modes.sourceSyntaxSpans > 0, 'Source mode should render syntax-highlighted spans');
+    assert.equal(modes.pmHidden, true, 'ProseMirror DOM should hide in Source mode');
+    assert.equal(modes.pmBack, true, 'Rich mode should restore ProseMirror DOM');
+  } finally {
+    await close();
+  }
+});
+
+test('nativeSource mode: clicking Source emits openAsText and keeps Rich view intact', { skip: skipReason }, async () => {
+  const { page, close } = await openPage(browserWsUrl, nativeSourceUrl, 1120, 820);
+  try {
+    const res = await page.eval(`
+      ${HELPERS}
+      const btn = [...document.querySelectorAll('.fwmd-toolbar button')].find((b) => b.innerText?.trim() === 'Source');
+      btn.click();
+      await wait(50);
+      return {
+        sent: window.__sent.map((m) => m.type),
+        pmVisible: isVisible(document.querySelector('.fwmd-pm')),
+      };
+    `);
+    assert.equal(res.sent.includes('openAsText'), true, 'clicking Source with nativeSource should post openAsText');
+    assert.equal(res.pmVisible, true, 'nativeSource hook should keep ProseMirror visible while host opens native editor');
+  } finally {
+    await close();
+  }
+});
+
+test('half-screen (640px): single toolbar row, wrapped FLEx words indented past labels', { skip: skipReason }, async () => {
+  const { page, close } = await openPage(browserWsUrl, editUrl, 640, 920);
+  try {
+    const res = await page.eval(`
+      ${HELPERS}
+      const main = document.querySelector('.fwmd-toolbar-main');
+      const btns = [...main.querySelectorAll('button')].filter(isVisible);
+      const outOfBounds = btns.filter((b) => rect(b).right > 640.5 || rect(b).left < -0.5).map((b) => b.textContent?.trim());
+      const gloss = document.querySelector('.fwmd-gloss:not(.is-rtl)');
+      const labels = gloss.querySelector('.fwmd-flex-labels');
+      const words = [...gloss.querySelectorAll('.fwmd-flex-word')].map(rect);
+      const lr = rect(labels);
+      const gr = rect(gloss);
+      const anyLeftOfLabels = words.some((w) => w.left < lr.right - 2);
+      const anyPastCard = words.some((w) => w.right > gr.right + 2);
+      const rows = new Set(words.map((w) => Math.round(w.top / 10))).size;
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        mainHeight: rect(main).height,
+        outOfBounds,
+        labelsVisible: isVisible(labels),
+        anyLeftOfLabels,
+        anyPastCard,
+        rows,
+      };
+    `);
+    assert.ok(res.scrollWidth <= 641, `640px overflow: ${res.scrollWidth}`);
+    assert.ok(res.mainHeight <= 52, `640px toolbar wrapped to ${res.mainHeight}px`);
+    assert.deepEqual(res.outOfBounds, [], '640px toolbar buttons overflow');
+    assert.equal(res.labelsVisible, true, 'FLEx label gutter should be visible at 640px');
+    assert.ok(res.rows >= 2, '7-word Sena gloss should wrap onto >=2 rows at 640px');
+    assert.equal(res.anyLeftOfLabels, false, 'wrapped FLEx words must align right of labels column');
+    assert.equal(res.anyPastCard, false, 'FLEx words must stay inside gloss card');
+  } finally {
+    await close();
+  }
+});
+
+test('phone (390px): single compact bar, FLEx legend instead of orphan labels, scrollable table', { skip: skipReason }, async () => {
+  const { page, close } = await openPage(browserWsUrl, editUrl, 390, 920);
+  try {
+    const res = await page.eval(`
+      ${HELPERS}
+      const main = document.querySelector('.fwmd-toolbar-main');
+      const btns = [...main.querySelectorAll('button')].filter(isVisible);
+      const outOfBounds = btns.filter((b) => rect(b).right > 390.5 || rect(b).left < -0.5).map((b) => b.textContent?.trim());
+      const gloss = document.querySelector('.fwmd-gloss:not(.is-rtl)');
+      const labels = gloss.querySelector('.fwmd-flex-labels');
+      const legend = gloss.querySelector('.fwmd-flex-legend');
+      const tw = document.querySelector('.tableWrapper, .fwmd-pm table');
+      const twCs = tw ? getComputedStyle(tw) : null;
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        mainHeight: rect(main).height,
+        outOfBounds,
+        labelsHidden: !isVisible(labels),
+        legendVisible: isVisible(legend),
+        tableScrollable: twCs ? (twCs.overflowX === 'auto' || twCs.overflowX === 'scroll') : false,
+        tableInBounds: tw ? rect(tw).right <= 390.5 : false,
+      };
+    `);
+    assert.ok(res.scrollWidth <= 391, `390px overflow: ${res.scrollWidth}`);
+    assert.ok(res.mainHeight <= 52, `390px toolbar wrapped to ${res.mainHeight}px`);
+    assert.deepEqual(res.outOfBounds, [], `390px toolbar buttons overflow: ${res.outOfBounds.join(', ')}`);
+    assert.equal(res.labelsHidden, true, 'FLEx left label column should hide at 390px');
+    assert.equal(res.legendVisible, true, 'compact FLEx legend should show at 390px');
+    assert.equal(res.tableScrollable, true, 'tableWrapper should scroll horizontally at 390px');
+    assert.equal(res.tableInBounds, true, 'tableWrapper should not overflow 390px viewport');
+  } finally {
+    await close();
+  }
+});
+
+test('read-only (editable: false): toolbar and gloss Source toggles hidden, inline metadata visible', { skip: skipReason }, async () => {
+  const { page, close } = await openPage(browserWsUrl, readonlyUrl, 1120, 820);
+  try {
+    const res = await page.eval(`
+      ${HELPERS}
+      const tb = document.querySelector('.fwmd-toolbar');
+      const toggles = [...document.querySelectorAll('.fwmd-gloss-raw-toggle')].filter(isVisible).length;
+      const fm = document.querySelector('.fwmd-frontmatter');
+      return {
+        toolbarHidden: !isVisible(tb),
+        visibleToggles: toggles,
+        fmVisible: isVisible(fm),
+      };
+    `);
+    assert.equal(res.toolbarHidden, true, 'toolbar should be hidden in read-only mode');
+    assert.equal(res.visibleToggles, 0, 'gloss Source toggles should be hidden in read-only mode');
+    assert.equal(res.fmVisible, true, 'inline View metadata strip should be visible in read-only mode');
+  } finally {
+    await close();
+  }
+});
+
+test('regressions: Source flush & merge conflict guard, Current flushRequest/Escape/same-length undo, bubble menu, Link focus/anchor, ResizeObserver', { skip: skipReason }, async () => {
+  const { page, close } = await openPage(browserWsUrl, editUrl, 1120, 820);
+  try {
+    // 1. Source mode: immediate edit -> switch to Rich emits onChange before 150ms debounce; merge conflict stays in Source mode
+    const sourceRes = await page.eval(`
+      ${HELPERS}
+      const clickMode = async (label) => {
+        const b = [...document.querySelectorAll('.fwmd-toolbar button')].find((x) => x.innerText?.trim() === label);
+        b.click();
+        await wait(30);
+      };
+      const editCountBefore = window.__sent.filter((m) => m.type === 'change').length;
+      await clickMode('Source');
+      const fullSrc = document.querySelector('.fwmd-full-source');
+      fullSrc.value = fullSrc.value.replace('Geometry Test', 'Immediate source edit');
+      fullSrc.dispatchEvent(new Event('input', { bubbles: true }));
+      // Immediately click Rich before 150ms timer
+      await clickMode('Rich');
+      const afterImmediateEdits = window.__sent.filter((m) => m.type === 'change');
+      const lastEdit = afterImmediateEdits[afterImmediateEdits.length - 1];
+      const headingNow = document.querySelector('.fwmd-pm h2')?.textContent || '';
+
+      // Now enter merge conflict in Source mode and try switching to Rich
+      await clickMode('Source');
+      const fullSrc2 = document.querySelector('.fwmd-full-source');
+      const conflictText = fullSrc2.value + '\\n<<<<<<< HEAD\\na\\n=======\\nb\\n>>>>>>> branch\\n';
+      fullSrc2.value = conflictText;
+      fullSrc2.dispatchEvent(new Event('input', { bubbles: true }));
+      await clickMode('Rich');
+      const stayedInSource = document.querySelector('.fwmd-editor').getAttribute('data-fwmd-mode') === 'source';
+      const sourceStillVisible = isVisible(document.querySelector('.fwmd-full-source'));
+      const pmStillHidden = !isVisible(document.querySelector('.fwmd-pm'));
+
+      // Fix conflict and switch back to Rich
+      const fullSrc3 = document.querySelector('.fwmd-full-source');
+      fullSrc3.value = fullSrc3.value.replace(/<<<<<<< HEAD[\\s\\S]*>>>>>>> branch\\n?/, 'Resolved paragraph.\\n');
+      fullSrc3.dispatchEvent(new Event('input', { bubbles: true }));
+      await clickMode('Rich');
+      const recoveredMode = document.querySelector('.fwmd-editor').getAttribute('data-fwmd-mode');
+      return {
+        emittedCountDelta: afterImmediateEdits.length - editCountBefore,
+        lastEditHasText: Boolean(lastEdit && JSON.stringify(lastEdit).includes('Immediate source edit')),
+        headingNow,
+        stayedInSource,
+        sourceStillVisible,
+        pmStillHidden,
+        recoveredMode,
+      };
+    `);
+    assert.ok(sourceRes.emittedCountDelta >= 1, 'Source mode must flush onChange immediately on mode switch');
+    assert.equal(sourceRes.lastEditHasText, true, 'flushed onChange must include immediate Source edit');
+    assert.equal(sourceRes.headingNow, 'Immediate source edit', 'Rich view must update from flushed Source edit');
+    assert.equal(sourceRes.stayedInSource, true, 'merge conflict must keep editor in Source mode');
+    assert.equal(sourceRes.sourceStillVisible, true, 'merge conflict must keep full-source textarea mounted');
+    assert.equal(sourceRes.pmStillHidden, true, 'merge conflict must not unhide stale ProseMirror DOM');
+    assert.equal(sourceRes.recoveredMode, 'rich', 'fixing conflict must allow switching back to Rich');
+
+    // 2. Current mode: bubble menu hidden, flushRequest commits uncommitted edit without losing focus, Escape exits to Rich
+    const currentRes = await page.eval(`
+      ${HELPERS}
+      const clickMode = async (label) => {
+        const b = [...document.querySelectorAll('.fwmd-toolbar button')].find((x) => x.innerText?.trim() === label);
+        b.click();
+        await wait(40);
+      };
+      // Click into Resolved paragraph
+      const paras = [...document.querySelectorAll('.fwmd-pm p')];
+      const targetP = paras.find((p) => p.textContent.includes('Resolved paragraph')) || paras[0];
+      const range = document.createRange();
+      range.selectNodeContents(targetP);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      await wait(40);
+      const bubbleInRich = isVisible(document.querySelector('.fwmd-bubble-menu'));
+
+      await clickMode('Current');
+      await wait(40);
+      const bubbleInCurrent = isVisible(document.querySelector('.fwmd-bubble-menu'));
+
+      const inp = document.querySelector('.fwmd-current-source-input');
+      inp.focus();
+      inp.value = 'Edited live without blur.';
+      inp.setSelectionRange(6, 6);
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+
+      // Simulate Ctrl+S flushRequest from VS Code
+      window.postMessage({ type: 'flushRequest', id: 99 }, '*');
+      await wait(30);
+      const flushMsg = window.__sent.find((m) => m.type === 'flushDone' && m.id === 99);
+      const activeIsStillTextarea = document.activeElement?.classList?.contains('fwmd-current-source-input');
+      const caretAfterFlush = document.activeElement?.selectionStart;
+
+      // Press Escape -> should exit Current back to Rich and focus .fwmd-pm
+      const activeInp = document.activeElement;
+      activeInp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await wait(40);
+      const modeAfterEsc = document.querySelector('.fwmd-editor').getAttribute('data-fwmd-mode');
+      const cardGone = !document.querySelector('.fwmd-current-source-card');
+      const pmFocused = document.activeElement?.classList?.contains('fwmd-pm') || document.querySelector('.fwmd-pm').contains(document.activeElement);
+      return {
+        bubbleInRich,
+        bubbleInCurrent,
+        flushTextHasEdit: Boolean(flushMsg && flushMsg.text.includes('Edited live without blur.')),
+        activeIsStillTextarea,
+        caretAfterFlush,
+        modeAfterEsc,
+        cardGone,
+        pmFocused,
+      };
+    `);
+    assert.equal(currentRes.bubbleInCurrent, false, 'bubble menu must stay hidden in Current mode');
+    assert.equal(currentRes.flushTextHasEdit, true, 'flushRequest in Current mode must commit live textarea text');
+    assert.equal(currentRes.activeIsStillTextarea, true, 'flushRequest must preserve focus in Current textarea');
+    assert.equal(currentRes.caretAfterFlush, 6, 'flushRequest must preserve caret position in Current textarea');
+    assert.equal(currentRes.modeAfterEsc, 'rich', 'Escape in Current mode must switch back to Rich');
+    assert.equal(currentRes.cardGone, true, 'Escape in Current mode must remove Current widget');
+    assert.equal(currentRes.pmFocused, true, 'Escape in Current mode must focus visible ProseMirror editor');
+
+    // 3. Alt+/ -> Link when Aa row is collapsed: Link input keeps focus and popover is anchored (top > 20)
+    const linkRes = await page.eval(`
+      ${HELPERS}
+      const formatRow = document.querySelector('.fwmd-toolbar-format-row');
+      const aaCollapsed = formatRow?.hidden === true;
+      const searchBtn = [...document.querySelectorAll('.fwmd-toolbar button')].find((b) => b.textContent?.includes('Menus'));
+      searchBtn.click();
+      await wait(40);
+      const searchInput = document.querySelector('.fwmd-menu-search-input');
+      searchInput.value = 'Link';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await wait(30);
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await wait(40);
+      const pop = document.querySelector('.fwmd-link-popover');
+      const linkInput = pop?.querySelector('.fwmd-link-input');
+      const popVisible = isVisible(pop);
+      const pr = pop ? rect(pop) : { left: 0, top: 0 };
+      const focusedLinkInput = document.activeElement === linkInput;
+      linkInput?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      return { aaCollapsed, popVisible, focusedLinkInput, top: pr.top, left: pr.left };
+    `);
+    assert.equal(linkRes.aaCollapsed, true, 'Aa row should start collapsed');
+    assert.equal(linkRes.popVisible, true, 'Alt+/ Link should open link popover');
+    assert.equal(linkRes.focusedLinkInput, true, 'Alt+/ menu search must not steal focus from link input');
+    assert.ok(linkRes.top > 20, `Link popover should anchor visibly below toolbar, got top=${linkRes.top}`);
+
+    // 4. Auto-sized highlighted textarea ResizeObserver adjusts height when viewport narrows
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1120,
+      height: 820,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    const wideH = await page.eval(`
+      ${HELPERS}
+      const clickMode = async (label) => {
+        const b = [...document.querySelectorAll('.fwmd-toolbar button')].find((x) => x.innerText?.trim() === label);
+        b.click();
+        await wait(40);
+      };
+      await clickMode('Current');
+      const inp = document.querySelector('.fwmd-current-source-input');
+      inp.value = 'Long line for wrapping test '.repeat(12).trim();
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      await wait(40);
+      return inp.clientHeight;
+    `);
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 820,
+      deviceScaleFactor: 1,
+      mobile: true,
+    });
+    const narrowDims = await page.eval(`
+      ${HELPERS}
+      await wait(120);
+      const inp = document.querySelector('.fwmd-current-source-input');
+      return { clientHeight: inp.clientHeight, scrollHeight: inp.scrollHeight };
+    `);
+    assert.ok(narrowDims.clientHeight > wideH, `expected Current textarea height to grow on narrow resize (${wideH} -> ${narrowDims.clientHeight})`);
+    assert.ok(narrowDims.scrollHeight <= narrowDims.clientHeight + 4, `expected no clipped wrapped lines (scrollHeight=${narrowDims.scrollHeight}, clientHeight=${narrowDims.clientHeight})`);
+  } finally {
+    await close();
+  }
+});
