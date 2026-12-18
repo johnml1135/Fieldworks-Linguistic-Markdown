@@ -474,9 +474,11 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       const langLongSpan = doc.createElement('span');
       langLongSpan.className = 'fwmd-label-full';
       langLongSpan.textContent = 'Lang';
+      const GLOBE_SVG =
+        '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true" style="vertical-align:-2px"><circle cx="8" cy="8" r="6.2"/><ellipse cx="8" cy="8" rx="2.9" ry="6.2"/><path d="M2 8h12M3 4.8h10M3 11.2h10"/></svg>';
       const langShortSpan = doc.createElement('span');
       langShortSpan.className = 'fwmd-label-short';
-      langShortSpan.textContent = '🌐';
+      langShortSpan.innerHTML = GLOBE_SVG;
       const langCaretSpan = doc.createElement('span');
       langCaretSpan.textContent = ' ▾';
       langBtn.appendChild(langLongSpan);
@@ -963,7 +965,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
           langShortSpan.textContent = activeWs.lang;
         } else {
           langLongSpan.textContent = 'Lang';
-          langShortSpan.textContent = '🌐';
+          langShortSpan.innerHTML = GLOBE_SVG;
         }
 
         const { $from } = state.selection;
