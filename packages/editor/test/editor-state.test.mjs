@@ -924,3 +924,284 @@ test('diagnosticsPlugin suppresses cSpell in vernacular/gloss/front-matter/non-a
   state = state.apply(state.tr.setMeta(setIgnoreDiagnosticSourcesMeta, ['CSPELL']));
   assert.deepEqual(activeIds(), ['c1', 'f1', 'v1']);
 });
+
+test('serialize: whitespace-in-mark normalization and nested .v + strong + em + strike + special chars', () => {
+  const dummyPrev = parseFwmd('placeholder');
+  assert.equal(dummyPrev.ok, true);
+  if (!dummyPrev.ok) return;
+
+  // 1. Leading/trailing spaces inside em/strong/strike move outside delimiters; whitespace-only bold drops delimiters
+  const wsDoc = fwmdSchema.node('doc', null, [
+    fwmdSchema.node('paragraph', null, [
+      fwmdSchema.text('a'),
+      fwmdSchema.text(' bold ', [fwmdSchema.marks.strong.create()]),
+      fwmdSchema.text('b'),
+      fwmdSchema.text(' italic ', [fwmdSchema.marks.em.create()]),
+      fwmdSchema.text('c'),
+      fwmdSchema.text(' strike ', [fwmdSchema.marks.strike.create()]),
+      fwmdSchema.text('d'),
+      fwmdSchema.text('   ', [fwmdSchema.marks.strong.create()]),
+      fwmdSchema.text('e'),
+    ]),
+  ]);
+  const wsSer = serializeFwmd(wsDoc, dummyPrev);
+  assert.equal(wsSer.markdown, 'a **bold** b *italic* c ~~strike~~ d   e');
+  const wsReparsed = parseFwmd(wsSer.markdown);
+  assert.equal(wsReparsed.ok, true);
+  if (wsReparsed.ok) {
+    assert.equal(wsReparsed.doc.textContent, 'a bold b italic c strike d   e');
+  }
+
+  // 2. Nested .v + bold + italic + strike + special chars *_`[]~~\| in paragraph and table cell
+  const specialText = '*_`[]~~\\|';
+  const nestedMarks = [
+    fwmdSchema.marks.ws.create({ via: 'v' }),
+    fwmdSchema.marks.strong.create(),
+    fwmdSchema.marks.em.create(),
+    fwmdSchema.marks.strike.create(),
+  ];
+  const nestedDoc = fwmdSchema.node('doc', null, [
+    fwmdSchema.node('paragraph', null, [fwmdSchema.text(specialText, nestedMarks)]),
+    fwmdSchema.node('table', null, [
+      fwmdSchema.node('table_row', null, [
+        fwmdSchema.node('table_header', null, [
+          fwmdSchema.node('paragraph', null, [fwmdSchema.text(specialText, nestedMarks)]),
+        ]),
+      ]),
+    ]),
+  ]);
+  const nestedSer = serializeFwmd(nestedDoc, dummyPrev);
+  const nestedReparsed = parseFwmd(nestedSer.markdown);
+  assert.equal(nestedReparsed.ok, true);
+  if (!nestedReparsed.ok) return;
+
+  const p0 = nestedReparsed.doc.child(0);
+  assert.equal(p0.textContent, specialText);
+  const p0Marks = p0.firstChild.marks.map((m) => m.type.name).sort();
+  assert.deepEqual(p0Marks, ['em', 'strike', 'strong', 'ws']);
+
+  const cellPara = nestedReparsed.doc.child(1).child(0).child(0).child(0);
+  assert.equal(cellPara.textContent, specialText);
+  const cellMarks = cellPara.firstChild.marks.map((m) => m.type.name).sort();
+  assert.deepEqual(cellMarks, ['em', 'strike', 'strong', 'ws']);
+});
+
+test('serialize: editing inside fenced_div, blockquote, bullet_list, or table keeps sibling blocks byte-identical with minimal blockChanges', () => {
+  const fmBlock = [
+    '---',
+    '# preserve comment',
+    'fwmd: 1',
+    'vernacular: ta',
+    '---',
+  ].join('\n');
+  const headingBlock = '# Heading  with   custom *spacing*  {#h1}';
+  const untouchedDiv = '::: {.aside}\n\nUntouched _emphasis_ and   spaces.\n\n:::';
+  const editableDiv = '::: {.note}\n\nDiv target _one_.\n\nDiv sibling *two*.\n\n:::';
+  const quoteBlock = '> Quote   first.\n> Quote   second.';
+  const listBlock = '* Bullet   one\n* Bullet   two';
+  const tableBlock = '| ColA   | ColB |\n| :---   | ---: |\n| cell1  | cell2 |';
+  const tailBlock = 'Trailing __underscores__ untouched.';
+
+  const src = [
+    fmBlock,
+    headingBlock,
+    untouchedDiv,
+    editableDiv,
+    quoteBlock,
+    listBlock,
+    tableBlock,
+    tailBlock,
+  ].join('\n\n');
+
+  const p0 = parseFwmd(src);
+  assert.equal(p0.ok, true);
+  if (!p0.ok) return;
+
+  const allBlocks = [
+    { key: 'fm', text: fmBlock },
+    { key: 'heading', text: headingBlock },
+    { key: 'untouchedDiv', text: untouchedDiv },
+    { key: 'editableDiv', text: editableDiv },
+    { key: 'quote', text: quoteBlock },
+    { key: 'list', text: listBlock },
+    { key: 'table', text: tableBlock },
+    { key: 'tail', text: tailBlock },
+  ];
+
+  const applyChanges = (text, changes) => {
+    let out = text;
+    for (const c of [...changes].sort((a, b) => b.from - a.from)) {
+      out = out.slice(0, c.from) + c.insert + out.slice(c.to);
+    }
+    return out;
+  };
+
+  const cases = [
+    { targetKey: 'editableDiv', needle: 'Div target' },
+    { targetKey: 'quote', needle: 'Quote   first' },
+    { targetKey: 'list', needle: 'Bullet   one' },
+    { targetKey: 'table', needle: 'cell1' },
+  ];
+
+  for (const { targetKey, needle } of cases) {
+    const state = createFwmdEditorState(p0.doc);
+    const pos = findTextOffset(state.doc, needle);
+    assert.ok(pos >= 0, `Expected "${needle}"`);
+    const next = state.apply(state.tr.insertText('EDITED_', pos, pos));
+    const ser = serializeFwmd(next.doc, p0);
+
+    assert.equal(ser.blockChanges.length, 1, `${targetKey}: expected 1 minimal blockChange`);
+    assert.equal(
+      applyChanges(src, ser.blockChanges),
+      ser.markdown,
+      `${targetKey}: applying blockChanges must reproduce serialized markdown`,
+    );
+
+    const targetStart = src.indexOf(allBlocks.find((b) => b.key === targetKey).text);
+    const targetEnd = targetStart + allBlocks.find((b) => b.key === targetKey).text.length;
+    assert.ok(
+      ser.blockChanges[0].from >= targetStart && ser.blockChanges[0].to <= targetEnd,
+      `${targetKey}: blockChange [${ser.blockChanges[0].from}, ${ser.blockChanges[0].to}] must stay inside [${targetStart}, ${targetEnd}]`,
+    );
+
+    for (const blk of allBlocks) {
+      if (blk.key === targetKey) continue;
+      assert.ok(
+        ser.markdown.includes(blk.text),
+        `${targetKey}: untouched sibling block "${blk.key}" must remain byte-for-byte identical`,
+      );
+    }
+  }
+});
+
+test('SourceMap: aligns escaped punctuation, HTML entities, blockquote breaks, padded code spans, and containers', () => {
+  const src = [
+    'A \\*star\\* and \\[brack\\] and pipe\\|end &amp; &mdash; &#x2014; tail',
+    '',
+    '> first',
+    '> second  ',
+    '> third\\',
+    '> fourth',
+    '',
+    'Before ` code ` and `` `tick` `` after',
+    '',
+    '::: {.note}',
+    '',
+    'Inside div word.',
+    '',
+    ':::',
+    '',
+    '| H1 | H2 |',
+    '| --- | --- |',
+    '| cellA | cellB |',
+    '',
+    '```{.gloss #g1}',
+    '\\tx  kata',
+    '\\mb  kata',
+    '\\ge  word',
+    '```',
+  ].join('\n');
+
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  const sm = parsed.sourceMap;
+
+  // Text tokens after/inside escaped punctuation, entities, blockquote breaks, padded code spans, fenced_div, table
+  for (const needle of [
+    'star',
+    'brack',
+    'pipe',
+    'tail',
+    'first',
+    'second',
+    'third',
+    'fourth',
+    'code',
+    'tick',
+    'after',
+    'Inside div',
+    'div word',
+    'cellA',
+    'cellB',
+  ]) {
+    const mdFrom = src.indexOf(needle);
+    const mdTo = mdFrom + needle.length;
+    const pmRange = sm.mdRangeToPm(mdFrom, mdTo);
+    assert.equal(parsed.doc.textBetween(pmRange.from, pmRange.to, '\n', ' '), needle, `mdRangeToPm "${needle}"`);
+    assert.deepEqual(sm.pmRangeToMd(pmRange.from, pmRange.to), { from: mdFrom, to: mdTo }, `pmRangeToMd "${needle}"`);
+  }
+
+  // Forward mdRangeToPm on non-1:1 escapes, entities, and breaks
+  const escStarFrom = src.indexOf('\\*');
+  const escStarPm = sm.mdRangeToPm(escStarFrom, escStarFrom + 2);
+  assert.equal(parsed.doc.textBetween(escStarPm.from, escStarPm.to), '*');
+
+  const ampFrom = src.indexOf('&amp;');
+  const ampPm = sm.mdRangeToPm(ampFrom, ampFrom + 5);
+  assert.equal(parsed.doc.textBetween(ampPm.from, ampPm.to), '&');
+
+  const mdashFrom = src.indexOf('&mdash;');
+  const mdashPm = sm.mdRangeToPm(mdashFrom, mdashFrom + 7);
+  assert.equal(parsed.doc.textBetween(mdashPm.from, mdashPm.to), '\u2014');
+
+  const hexFrom = src.indexOf('&#x2014;');
+  const hexPm = sm.mdRangeToPm(hexFrom, hexFrom + 8);
+  assert.equal(parsed.doc.textBetween(hexPm.from, hexPm.to), '\u2014');
+
+  // gloss_block atom mapping in both directions
+  let glossPos = -1;
+  parsed.doc.descendants((node, pos) => {
+    if (node.type.name === 'gloss_block') {
+      glossPos = pos;
+      return false;
+    }
+    return true;
+  });
+  assert.ok(glossPos > 0);
+  const glossStartMd = src.indexOf('```{.gloss #g1}');
+  const glossEndMd = src.length;
+  const kataFrom = src.indexOf('kata');
+  assert.deepEqual(sm.mdRangeToPm(kataFrom, kataFrom + 4), { from: glossPos, to: glossPos + 1 });
+  assert.deepEqual(sm.pmRangeToMd(glossPos, glossPos + 1), { from: glossStartMd, to: glossEndMd });
+});
+
+test('SourceMap: pmRangeToMd maps full Markdown span of escaped punctuation, HTML entities, and blockquote breaks', () => {
+  const src = [
+    'A \\*star\\* and \\[brack\\] and pipe\\|end &amp; &mdash; &#x2014; tail',
+    '',
+    '> first',
+    '> second  ',
+    '> third\\',
+    '> fourth',
+  ].join('\n');
+
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  const sm = parsed.sourceMap;
+
+  const assertFullRoundTrip = (mdSnippet, fromIndex = 0) => {
+    const mdFrom = src.indexOf(mdSnippet, fromIndex);
+    assert.ok(mdFrom >= 0, `Expected ${mdSnippet}`);
+    const mdTo = mdFrom + mdSnippet.length;
+    const pmRange = sm.mdRangeToPm(mdFrom, mdTo);
+    assert.deepEqual(
+      sm.pmRangeToMd(pmRange.from, pmRange.to),
+      { from: mdFrom, to: mdTo },
+      `pmRangeToMd must cover full Markdown span for ${JSON.stringify(mdSnippet)}`,
+    );
+  };
+
+  assertFullRoundTrip('\\*');
+  assertFullRoundTrip('\\[');
+  assertFullRoundTrip('\\|');
+  assertFullRoundTrip('&amp;');
+  assertFullRoundTrip('&mdash;');
+  assertFullRoundTrip('&#x2014;');
+  assertFullRoundTrip('\n> ', src.indexOf('first'));
+  assertFullRoundTrip('  \n> ');
+  assertFullRoundTrip('\\\n> ');
+});
