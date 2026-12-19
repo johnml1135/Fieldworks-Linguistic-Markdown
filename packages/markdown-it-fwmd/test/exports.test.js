@@ -16,14 +16,16 @@ function importsOf(file, seen = new Set()) {
 }
 
 for (const kind of ['esm', 'cjs']) {
-  test(`dist/${kind}/ws.js imports no markdown-it`, () => {
-    const all = [...importsOf(path.resolve(__dirname, '..', 'dist', kind, 'ws.js'))];
-    assert.deepStrictEqual(all.filter((x) => !x.startsWith('/')), []);
-  });
+  for (const mod of ['ws.js', 'gloss.js']) {
+    test(`dist/${kind}/${mod} imports no markdown-it`, () => {
+      const all = [...importsOf(path.resolve(__dirname, '..', 'dist', kind, mod))];
+      assert.deepStrictEqual(all.filter((x) => !x.startsWith('/')), []);
+    });
+  }
 }
 
-test('the exports map resolves ".", "./ws" and "./check" for require and import', async () => {
-  for (const sub of ['', '/ws', '/check']) {
+test('the exports map resolves ".", "./ws", "./check" and "./gloss" for require and import', async () => {
+  for (const sub of ['', '/ws', '/check', '/gloss']) {
     const name = 'markdown-it-fwmd' + sub;
     const viaRequire = require(name);
     const viaImport = await import(name);
@@ -31,4 +33,8 @@ test('the exports map resolves ".", "./ws" and "./check" for require and import'
   }
   assert.strictEqual(typeof require('markdown-it-fwmd/ws').resolveWritingSystem, 'function');
   assert.strictEqual(typeof require('markdown-it-fwmd/check').check, 'function');
+  const glossMod = require('markdown-it-fwmd/gloss');
+  for (const fn of ['validTag', 'wordsOfLine', 'morphsOfToken', 'parseGloss', 'parseGlossDetailed']) {
+    assert.strictEqual(typeof glossMod[fn], 'function');
+  }
 });

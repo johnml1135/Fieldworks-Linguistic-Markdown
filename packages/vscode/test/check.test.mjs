@@ -136,6 +136,86 @@ test('FwmdCheckClient records synchronous throws and non-zero exits as failures'
   assert.deepEqual(crashClient.failures, ['checker worker exited with code 2']);
 });
 
+test('FwmdCheckClient handles pre-aborted and mid-flight AbortSignal and restarts after error/exit', async () => {
+  const created = [];
+  class MockWorker extends EventEmitter {
+    posted = [];
+    terminated = false;
+    postMessage(msg) {
+      this.posted.push(msg);
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  }
+
+  const client = new FwmdCheckClient(() => {
+    const w = new MockWorker();
+    created.push(w);
+    return w;
+  });
+
+  // 1. Pre-aborted signal never spawns a worker
+  const preAborted = new AbortController();
+  preAborted.abort();
+  assert.equal(await client.check('---\nfwmd: 1\n---\n', preAborted.signal, 'docA'), undefined);
+  assert.equal(created.length, 0);
+
+  // 2. Mid-flight abort terminates worker, resolves undefined, and next check spawns fresh worker
+  const midFlight = new AbortController();
+  const pMid = client.check('---\nfwmd: 1\n---\n', midFlight.signal, 'docA');
+  assert.equal(created.length, 1);
+  const w1 = created[0];
+  midFlight.abort();
+  assert.equal(w1.terminated, true);
+  assert.equal(await pMid, undefined);
+
+  // 3. Worker error event records failure, clears slot worker, and next check restarts
+  const pErr = client.check('---\nfwmd: 1\n---\n', undefined, 'docA');
+  assert.equal(created.length, 2);
+  const w2 = created[1];
+  w2.emit('error', new Error('worker crashed'));
+  assert.equal(await pErr, undefined);
+  assert.deepEqual(client.failures, ['worker crashed']);
+
+  // 4. Worker non-zero exit restarts cleanly on next check; ok:false reply records failure
+  const pExit = client.check('---\nfwmd: 1\n---\n', undefined, 'docA');
+  assert.equal(created.length, 3);
+  const w3 = created[2];
+  w3.emit('exit', 137);
+  assert.equal(await pExit, undefined);
+  assert.deepEqual(client.failures, ['worker crashed', 'checker worker exited with code 137']);
+
+  // 5. Fresh worker after exit/error handles ok:false and subsequent ok:true
+  const pFailReply = client.check('---\nfwmd: 1\n---\n', undefined, 'docA');
+  assert.equal(created.length, 4);
+  const w4 = created[3];
+  w4.emit('message', { id: w4.posted[0].id, ok: false, error: 'parse boom' });
+  assert.equal(await pFailReply, undefined);
+  assert.deepEqual(client.failures, [
+    'worker crashed',
+    'checker worker exited with code 137',
+    'parse boom',
+  ]);
+
+  // 6. Clean exit (code 0) does not add failure and allows restart
+  const pCleanExit = client.check('---\nfwmd: 1\n---\n', undefined, 'docA');
+  assert.equal(created.length, 4); // reuses w4
+  w4.emit('exit', 0);
+  assert.equal(await pCleanExit, undefined);
+  assert.equal(client.failures.length, 3);
+
+  const pSuccess = client.check('---\nfwmd: 1\n---\n', undefined, 'docA');
+  assert.equal(created.length, 5);
+  const w5 = created[4];
+  w5.emit('message', { id: w5.posted[0].id, ok: true, diagnostics: [] });
+  assert.deepEqual(await pSuccess, []);
+
+  client.release('nonexistent');
+  client.dispose();
+  assert.equal(w5.terminated, true);
+});
+
 test('stripBom removes leading UTF-8 BOM before checking front matter', async () => {
   const workerPath = resolve(pkgDir, 'dist', 'check-worker.cjs');
   const client = new FwmdCheckClient(() => new Worker(workerPath));

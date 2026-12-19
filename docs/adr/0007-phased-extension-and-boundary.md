@@ -1,6 +1,6 @@
 # 0007. Standalone phased VS Code extension and boundary
 
-Status: accepted (2026-12-17)
+Status: accepted (2026-12-17); Phase 1 & Phase 2 implemented (`v0.1.0`–`v0.1.3`)
 
 ## Context
 
@@ -24,5 +24,14 @@ Build `johnml1135.fwmd` at `packages/vscode` (referencing `packages/markdown-it-
 
 - Narrows Vern ADR 0004's "Guide preview, live editor and format" phrasing: Motif owns `.fwdata`, the Grammar Guide tree, working copies, and `motif-*` semantics; Vern owns PanGloss; this repository owns the FWMD format, `markdown-it-fwmd`, and viewing/editing FWMD documents.
 - `vern-guide-editor` stays parked and untouched as a reference archive for cherry-picking reusable plumbing (off-thread `check()` worker, `fwmd: 1` marker, grammar, gloss/RTL CSS, conformance fixtures, and `CustomTextEditorProvider` reveal patterns).
-- Phase 1 ships dual-font preview immediately with minimal code, while dual-font inline typing and embeddable rich-text editing wait for Phase 2.
-- Companion extensions optionally plug into `FwmdApi` (writing-system overrides in Phase 1; diagnostics/hover/quick fixes, custom block renderers, and pickers in Phase 2).
+- Phase 1 shipped dual-font preview and off-thread diagnostics, and Phase 2 shipped `@fwmd/editor` and the VS Code Rich Text Editor integration.
+- Companion extensions optionally plug into `FwmdApi` (writing-system overrides in Phase 1; diagnostics/hover/quick fixes, custom block renderers, pickers, and live editor state in Phase 2).
+
+## Implementation Notes (Phase 1 & Phase 2, `v0.1.0`–`v0.1.3`)
+
+Concrete refinements delivered alongside Phase 2:
+
+- **Default vs. optional custom editors:** `fwmd.liveEditor` (**FieldWorks Markdown Editor**) defaults to `*.fw.md`, while `fwmd.liveEditorMarkdown` (**FieldWorks Markdown Rich Text Editor**) registers as an optional editor for `*.md` so plain Markdown continues opening as text by default. Users switch via `Edit file with Rich Text Editor` (`fwmd.openLive`) and `FieldWorks Markdown: Open as Plain Text` (`fwmd.openText`).
+- **`Rich | Current | Source` modes:** `@fwmd/editor` adds a `Current` mode (inline syntax-highlighted FWMD source for the active paragraph only) alongside `Rich` WYSIWYG and `Source`. In VS Code, selecting `Source` triggers `onRequestNativeSource` to jump back to VS Code's native plain-text editor.
+- **Spellcheck filtering & font scaling:** Added `fwmd.ignoreSpellcheckSourcesInVernacular` (default `["cSpell"]`) to suppress English spellcheck squiggles on vernacular, gloss, front-matter, and non-analysis-script spans in the Rich Text Editor, plus `fwmd.fontSizeScales` per BCP 47 tag.
+- **Sanitized HTML hover & custom blocks:** `@fwmd/editor` exposes `renderSanitizedHtml`, `HOVER_HTML_POLICY`, and `CUSTOM_BLOCK_HTML_POLICY` so Vern HTML morphological parse tables and companion custom fenced blocks render safely without bypassing DOM sanitization.

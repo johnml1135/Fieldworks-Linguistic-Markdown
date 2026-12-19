@@ -143,11 +143,16 @@ function highlightYamlLine(line: string): string {
     let valHtml = '';
     if (rest.length > 0) {
       if (rest.startsWith('{')) {
-        const endBrace = rest.lastIndexOf('}');
+        const [body, comment] = splitYamlUnquotedComment(rest);
+        const endBrace = body.lastIndexOf('}');
         if (endBrace >= 0) {
-          valHtml = highlightFlowMap(rest.slice(0, endBrace + 1)) + highlightYamlTailComment(rest.slice(endBrace + 1));
+          valHtml =
+            highlightFlowMap(body.slice(0, endBrace + 1)) +
+            highlightYamlTailComment(body.slice(endBrace + 1) + comment);
         } else {
-          valHtml = highlightFlowMap(rest);
+          valHtml =
+            highlightFlowMap(body) +
+            (comment ? span('fwmd-syn-comment', comment) : '');
         }
       } else {
         valHtml = highlightYamlScalarWithComment(rest);
@@ -169,7 +174,7 @@ function highlightYamlTailComment(tail: string): string {
   return escapeHtml(m[1]) + span('fwmd-syn-comment', m[2]);
 }
 
-function highlightYamlScalarWithComment(val: string): string {
+function splitYamlUnquotedComment(val: string): [string, string] {
   let inQuote: string | null = null;
   for (let i = 0; i < val.length; i++) {
     const ch = val[i];
@@ -183,11 +188,18 @@ function highlightYamlScalarWithComment(val: string): string {
       if (ch === '"' || ch === "'") {
         inQuote = ch;
       } else if (ch === '#' && (i === 0 || val[i - 1] === ' ' || val[i - 1] === '\t')) {
-        return span('fwmd-syn-val', val.slice(0, i)) + span('fwmd-syn-comment', val.slice(i));
+        return [val.slice(0, i), val.slice(i)];
       }
     }
   }
-  return span('fwmd-syn-val', val);
+  return [val, ''];
+}
+
+function highlightYamlScalarWithComment(val: string): string {
+  const [body, comment] = splitYamlUnquotedComment(val);
+  return comment
+    ? span('fwmd-syn-val', body) + span('fwmd-syn-comment', comment)
+    : span('fwmd-syn-val', val);
 }
 
 export function highlightYaml(src: string): string {

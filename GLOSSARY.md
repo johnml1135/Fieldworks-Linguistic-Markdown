@@ -25,6 +25,9 @@ The language used for prose, explanations, and **glosses** in an **FWMD document
 **span**:
 A contiguous inline run of text tagged with a **writing system** or other attributes inside a single line.
 
+**fenced div**:
+A Pandoc-style `::: {attrs} ... :::` container block used to assign a **writing system**, role, or **example group** across one or more blocks.
+
 **gloss**:
 The short translation or label given to a morpheme or word inside an **interlinear example**, distinct from a grammatical feature.
 
@@ -32,11 +35,17 @@ The short translation or label given to a morpheme or word inside an **interline
 A numbered, multi-tier aligned linguistic example (such as word, morpheme, **gloss**, part of speech, and free translation) embedded in an **FWMD document**.
 _Avoid_: gloss block (when referring to the linguistic construct rather than syntax)
 
+**example group**:
+A `::: {.example}` **fenced div** that groups related **interlinear examples** (such as `(1a)`, `(1b)`) under a shared number.
+
 **extension attribute**:
 An extra attribute attached to an element in an **FWMD document** and preserved verbatim for downstream tools such as FieldWorks or Motif.
 
-**live editor**:
-An interactive, embeddable editor for an **FWMD document** that displays **writing system** fonts, text direction, and structured blocks while the author edits in place.
+**Rich Text Editor** (internal/API term: **live editor**):
+The interactive, embeddable WYSIWYG editor for an **FWMD document** that displays **writing system** fonts, text direction, and structured blocks while the author edits in place. In VS Code UI, it appears as **FieldWorks Markdown Editor** (default for `*.fw.md`), **FieldWorks Markdown Rich Text Editor** (optional for `*.md`), and the **`Edit file with Rich Text Editor`** command; in extension APIs (`FwmdApi` and view types such as `fwmd.liveEditor`), it is referred to as the **live editor**.
+
+**editor mode**:
+One of three editing views inside the **Rich Text Editor**: `Rich` (full WYSIWYG), `Current` (inline syntax-highlighted FWMD source for the active paragraph only), or `Source` (plain FWMD Markdown source, handing off to VS Code's native text editor when hosted there).
 
 **companion extension**:
 A separate editor extension (such as Vern or Motif) that optionally plugs into the **FieldWorks Markdown** extension to supply linguistic services without being required to view or edit an **FWMD document**.

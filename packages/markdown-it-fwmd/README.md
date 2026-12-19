@@ -1,6 +1,8 @@
-# markdown-it-fwmd
+# markdown-it-fwmd (`0.2.0`)
 
-A [markdown-it](https://github.com/markdown-it/markdown-it) plugin for FieldWorks Markdown (FWMD): interlinear glosses, writing-system spans and divs, and front matter, on top of markdown-it-attrs and markdown-it-bracketed-spans.
+A [markdown-it](https://github.com/markdown-it/markdown-it) plugin for FieldWorks Markdown (FWMD): interlinear glosses, writing-system spans and divs, and front matter, on top of `markdown-it-attrs` and `markdown-it-bracketed-spans`.
+
+For rich editing, see [`@fwmd/editor`](../editor/README.md) (embeddable ProseMirror editor) and [`packages/vscode`](../vscode/README.md) (VS Code extension).
 
 ## Install
 
@@ -8,13 +10,14 @@ A [markdown-it](https://github.com/markdown-it/markdown-it) plugin for FieldWork
 npm install markdown-it-fwmd markdown-it
 ```
 
-markdown-it is a peer dependency: the plugin uses the copy your project already has. The package ships ES modules and CommonJS, with types, behind an `exports` map:
+`markdown-it` is a peer dependency: the plugin uses the copy your project already has. The package ships ES modules and CommonJS, with types, behind an `exports` map:
 
-| Import | Contains | markdown-it needed |
+| Import | Contains | `markdown-it` needed |
 |---|---|---|
-| `markdown-it-fwmd` | the plugin, `check`, `resolveWritingSystem`, `parseFrontMatter` | yes |
+| `markdown-it-fwmd` | default plugin, `fwmdSyntax`, `readMeta`, `check`, `resolveWritingSystem`, `parseFrontMatter`, type `Ctx` | yes |
 | `markdown-it-fwmd/check` | `check()` | yes |
-| `markdown-it-fwmd/ws` | `resolveWritingSystem`, `parseFrontMatter` | no (a few KB: use it in a webview or editor that only needs fonts and direction) |
+| `markdown-it-fwmd/ws` | `resolveWritingSystem`, `parseFrontMatter` | no (a few KB: use in a webview or editor that only needs fonts and direction) |
+| `markdown-it-fwmd/gloss` | `parseGloss`, `parseGlossDetailed`, `wordsOfLine`, `morphsOfToken`, `validTag` | no (standalone `{.gloss}` tier parser and alignment checker) |
 
 The package is marked `"sideEffects": false`, so a bundler drops what you do not import.
 
@@ -40,6 +43,16 @@ for (const d of diagnostics) showMarker(d.line, d.severity, d.code, d.message);
 const { frontMatter } = parseFrontMatter(documentText);
 const ws = resolveWritingSystem('seh', frontMatter);
 // { tag, name?, font?, direction?, keyboard? }: switch the font, text direction and keyboard to match.
+```
+
+Use `fwmdSyntax` and `readMeta` when integrating FWMD syntax rules into a custom markdown-it pipeline or reading parsed front-matter metadata (`Ctx`) without running the full default setup.
+
+For gloss-only parsing without `markdown-it`:
+
+```ts
+import { parseGlossDetailed } from 'markdown-it-fwmd/gloss';
+
+const result = parseGlossDetailed(glossBody, { vernacular: 'seh', analysis: 'en' });
 ```
 
 The command-line tool `fwmd-html` renders HTML on stdout with markdown-it `html: false` (`fwmd-html --html file.md` turns raw HTML on); `fwmd-html --check file.md` prints the diagnostics as JSON lines on stderr and exits 1 on an error.

@@ -380,3 +380,82 @@ test('HOVER_HTML_POLICY enforces hover defaults via renderSanitizedHtml', () => 
     assert.equal(links[2].getAttribute('href'), null);
   }
 });
+
+test('renderHoverContent markdown mode covers headings, lists, hr, fences, multi-line paragraphs, and link security', () => {
+  const md = [
+    '# Heading *One*',
+    '',
+    '### Heading `Three`',
+    '',
+    'First line with **bold**, *italic*, `code`, and \\*escaped\\* text.',
+    'Second line with [safe](https://example.com/a), [bad](javascript:alert(1)), and [cmd](command:vern.go).',
+    '',
+    '- bullet **one**',
+    '* bullet *two*',
+    '',
+    '---',
+    '',
+    '***',
+    '',
+    '```ts',
+    'const x = 1 < 2;',
+    '```',
+    '',
+    '```',
+    'unclosed fence line',
+  ].join('\n');
+
+  for (const engine of createSanitizeEngines()) {
+    const clicked = [];
+    const untrusted = renderHoverContent(
+      engine.doc,
+      { contents: md, isHtml: false, trusted: false },
+      (uri) => clicked.push(uri),
+    );
+
+    const h1 = engine.queryAll(untrusted, 'h1');
+    const h3 = engine.queryAll(untrusted, 'h3');
+    assert.equal(h1.length, 1);
+    assert.equal(h3.length, 1);
+    assert.equal(engine.queryAll(h1[0], 'em')[0].textContent, 'One');
+    assert.equal(engine.queryAll(h3[0], 'code')[0].textContent, 'Three');
+
+    const paragraphs = engine.queryAll(untrusted, 'p');
+    assert.equal(paragraphs.length, 1);
+    assert.equal(engine.queryAll(paragraphs[0], 'br').length, 1, `${engine.name}: multi-line paragraph emits <br>`);
+    assert.equal(engine.queryAll(paragraphs[0], 'strong')[0].textContent, 'bold');
+
+    const uls = engine.queryAll(untrusted, 'ul');
+    assert.equal(uls.length, 1);
+    assert.equal(engine.queryAll(uls[0], 'li').length, 2);
+
+    assert.equal(engine.queryAll(untrusted, 'hr').length, 2);
+
+    const pres = engine.queryAll(untrusted, 'pre');
+    assert.equal(pres.length, 2);
+    assert.equal(pres[0].textContent, 'const x = 1 < 2;');
+    assert.equal(pres[1].textContent, 'unclosed fence line');
+
+    const links = engine.queryAll(untrusted, 'a');
+    assert.equal(links.length, 3);
+    assert.equal(links[0].getAttribute('href'), 'https://example.com/a');
+    assert.equal(links[0].getAttribute('target'), '_blank');
+    assert.equal(links[1].getAttribute('href'), null, `${engine.name}: rejects javascript: in markdown mode`);
+    assert.equal(links[2].getAttribute('href'), null, `${engine.name}: rejects untrusted command: in markdown mode`);
+
+    // Trusted markdown mode allows command: links and wires onCommand
+    const trusted = renderHoverContent(
+      engine.doc,
+      { contents: '[Run](command:vern.go?1)', isHtml: false, trusted: true },
+      (uri) => clicked.push(uri),
+    );
+    const cmdLink = engine.queryAll(trusted, 'a')[0];
+    assert.equal(cmdLink.getAttribute('href'), 'command:vern.go?1');
+    cmdLink.dispatchEvent(
+      engine.name === 'DOMParser'
+        ? new (new JSDOM().window.MouseEvent)('click', { bubbles: true, cancelable: true })
+        : { type: 'click', preventDefault() {}, stopPropagation() {} },
+    );
+    assert.deepEqual(clicked, ['command:vern.go?1']);
+  }
+});

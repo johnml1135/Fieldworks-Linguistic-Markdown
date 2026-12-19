@@ -7,10 +7,13 @@ import {
   buildMenuActions,
   createFwmdEditorState,
   formatShortcut,
+  highlightYaml,
   isSlashMenuOpen,
   parseFwmd,
   slashMenuPluginKey,
 } from '../dist/index.js';
+import { createHighlightedTextarea } from '../dist/highlighted-textarea.js';
+import { createFloatingOverlay } from '../dist/plugins/floating-overlay.js';
 import { FLOATING_SELECTORS, makePasteEvent, mountTestEditor } from './_dom-harness.mjs';
 
 function findNodePos(doc, predicate) {
@@ -1585,6 +1588,244 @@ test('floating-overlay & menu-actions: toolbar dropdowns match buildMenuActions,
     h.window.dispatchEvent(new h.window.FocusEvent('blur'));
     h.document.body.dispatchEvent(new h.window.Event('scroll', { bubbles: false }));
     assert.deepEqual(h.uncaughtErrors, []);
+  } finally {
+    h.destroy();
+  }
+});
+
+test('gloss-nodeview: Undo and external setText repair invalid glosses back to grid mode and live-update Source mode', () => {
+  const validGloss = [
+    '```{.gloss #g1}',
+    '\\tx-seh  mwana',
+    '\\mb-seh  mwana',
+    '\\ge-en   child',
+    '```',
+  ].join('\n');
+  const invalidGloss = ['```{.gloss #g1}', 'not a valid gloss', '```'].join('\n');
+
+  // 1. External setText repairs an initially invalid gloss straight into grid mode
+  const h1 = mountTestEditor(invalidGloss);
+  try {
+    const glossEl = () => h1.pmEl().querySelector('.fwmd-gloss');
+    const toggleBtn = () => glossEl().querySelector('.fwmd-gloss-raw-toggle');
+
+    assert.equal(glossEl().classList.contains('is-invalid'), true);
+    assert.ok(glossEl().querySelector('.fwmd-gloss-invalid-note'));
+    assert.equal(glossEl().querySelector('.fwmd-flex-wrap'), null);
+    assert.equal(toggleBtn().hidden, true);
+
+    h1.editor.setText(validGloss);
+
+    assert.equal(glossEl().classList.contains('is-invalid'), false);
+    assert.equal(glossEl().classList.contains('is-raw'), false);
+    assert.equal(glossEl().querySelector('.fwmd-gloss-invalid-note'), null);
+    assert.ok(glossEl().querySelector('.fwmd-flex-wrap'));
+    assert.equal(toggleBtn().hidden, false);
+    assert.equal(toggleBtn().textContent, 'Source');
+    assert.deepEqual(h1.uncaughtErrors, []);
+  } finally {
+    h1.destroy();
+  }
+
+  // 2. Undo (Ctrl+Z) repairs an invalid gloss (made via applyEdits) straight back to grid mode,
+  //    and Source/Grid toggle live-updates validity when in rawMode === true
+  const h2 = mountTestEditor(validGloss);
+  try {
+    const glossEl = () => h2.pmEl().querySelector('.fwmd-gloss');
+    const toggleBtn = () => glossEl().querySelector('.fwmd-gloss-raw-toggle');
+
+    assert.ok(glossEl().querySelector('.fwmd-flex-wrap'));
+
+    // Break the gloss externally via applyEdits (keeps history so Undo can revert, and !rawMode)
+    const bodyStart = validGloss.indexOf('\\tx-seh');
+    const bodyEnd = validGloss.lastIndexOf('\n```');
+    h2.editor.applyEdits([{ from: bodyStart, to: bodyEnd, insert: 'broken tier line' }]);
+
+    assert.equal(glossEl().classList.contains('is-invalid'), true);
+    assert.ok(glossEl().querySelector('.fwmd-gloss-invalid-note'));
+    assert.equal(toggleBtn().hidden, true);
+
+    const rawTa = glossEl().querySelector('.fwmd-gloss-raw');
+    assert.ok(rawTa);
+    rawTa.focus();
+    h2.pressKey(rawTa, 'z', { ctrlKey: true });
+
+    // Must snap straight back to grid mode without needing blur or reload
+    assert.equal(glossEl().classList.contains('is-invalid'), false);
+    assert.equal(glossEl().classList.contains('is-raw'), false);
+    assert.equal(glossEl().querySelector('.fwmd-gloss-invalid-note'), null);
+    assert.ok(glossEl().querySelector('.fwmd-flex-wrap'));
+    assert.equal(toggleBtn().hidden, false);
+    assert.equal(toggleBtn().textContent, 'Source');
+
+    // Toggle into Source (rawMode === true), break it, Undo back to valid while staying in Source, then click Grid
+    h2.clickButton(toggleBtn());
+    assert.equal(glossEl().classList.contains('is-raw'), true);
+    assert.equal(toggleBtn().textContent, 'Grid');
+
+    const rawTa2 = glossEl().querySelector('.fwmd-gloss-raw');
+    h2.typeIn(rawTa2, 'invalid in source mode');
+    assert.equal(glossEl().classList.contains('is-invalid'), true);
+    assert.ok(glossEl().querySelector('.fwmd-gloss-invalid-note'));
+    assert.equal(toggleBtn().hidden, true);
+
+    h2.pressKey(rawTa2, 'z', { ctrlKey: true });
+    assert.equal(glossEl().classList.contains('is-invalid'), false);
+    assert.equal(glossEl().querySelector('.fwmd-gloss-invalid-note'), null);
+    assert.equal(glossEl().classList.contains('is-raw'), true);
+    assert.equal(toggleBtn().hidden, false);
+    assert.equal(toggleBtn().textContent, 'Grid');
+
+    h2.clickButton(toggleBtn());
+    assert.equal(glossEl().classList.contains('is-raw'), false);
+    assert.ok(glossEl().querySelector('.fwmd-flex-wrap'));
+    assert.deepEqual(h2.uncaughtErrors, []);
+  } finally {
+    h2.destroy();
+  }
+});
+
+test('highlighted-textarea: scroll sync, autoResize, ResizeObserver RAF cancel, readOnly, and placeholder', () => {
+  const h = mountTestEditor('');
+  const origRO = globalThis.ResizeObserver;
+  const origRAF = globalThis.requestAnimationFrame;
+  const origCAF = globalThis.cancelAnimationFrame;
+
+  try {
+    let roCallback = null;
+    let disconnected = false;
+    globalThis.ResizeObserver = class MockResizeObserver {
+      constructor(cb) {
+        roCallback = cb;
+      }
+      observe() {}
+      disconnect() {
+        disconnected = true;
+      }
+    };
+
+    const rafQueue = new Map();
+    let nextRafId = 1;
+    const cancelled = [];
+    globalThis.requestAnimationFrame = (fn) => {
+      const id = nextRafId++;
+      rafQueue.set(id, fn);
+      return id;
+    };
+    globalThis.cancelAnimationFrame = (id) => {
+      cancelled.push(id);
+      rafQueue.delete(id);
+    };
+
+    const handle = createHighlightedTextarea({
+      doc: h.document,
+      wrapperClassName: 'custom-wrap',
+      className: 'custom-input',
+      placeholder: 'Enter YAML',
+      readOnly: false,
+      autoResize: true,
+      minRows: 3,
+      highlight: highlightYaml,
+    });
+    h.document.body.appendChild(handle.wrapper);
+
+    assert.equal(handle.wrapper.className, 'fwmd-code-overlay custom-wrap is-auto-resize');
+    assert.equal(handle.textarea.placeholder, 'Enter YAML');
+    assert.equal(handle.textarea.readOnly, false);
+
+    Object.defineProperty(handle.textarea, 'scrollHeight', { configurable: true, value: 140 });
+    handle.setValue('fwmd: 1\nvernacular: seh\n');
+    assert.equal(handle.textarea.style.height, '140px');
+    assert.equal(handle.pre.style.height, '140px');
+    assert.ok(handle.code.innerHTML.endsWith('\n'));
+
+    // Scroll sync copies scrollTop/scrollLeft from textarea to pre
+    handle.textarea.scrollTop = 32;
+    handle.textarea.scrollLeft = 14;
+    handle.textarea.dispatchEvent(new h.window.Event('scroll'));
+    assert.equal(handle.pre.scrollTop, 32);
+    assert.equal(handle.pre.scrollLeft, 14);
+
+    // Rapid ResizeObserver callbacks cancel prior RAF and run latest
+    assert.ok(roCallback);
+    roCallback([{ contentRect: { width: 300 } }]);
+    roCallback([{ contentRect: { width: 420 } }]);
+    assert.equal(cancelled.length, 1);
+    const pendingFn = [...rafQueue.values()][0];
+    rafQueue.clear();
+    pendingFn();
+
+    // Schedule another RAF and destroy while pending -> cancels RAF & disconnects observer
+    roCallback([{ contentRect: { width: 500 } }]);
+    handle.setReadOnly(true);
+    assert.equal(handle.textarea.readOnly, true);
+    handle.destroy();
+    assert.equal(cancelled.length, 2);
+    assert.equal(disconnected, true);
+    assert.equal(handle.wrapper.isConnected, false);
+  } finally {
+    globalThis.ResizeObserver = origRO;
+    globalThis.requestAnimationFrame = origRAF;
+    globalThis.cancelAnimationFrame = origCAF;
+    h.destroy();
+  }
+});
+
+test('FloatingOverlay: scroll inside overlay and blur onto child link do not dismiss', () => {
+  const h = mountTestEditor('Hello world');
+  try {
+    const overlayEl = h.document.createElement('div');
+    const scrollableChild = h.document.createElement('div');
+    const childLink = h.document.createElement('a');
+    childLink.href = 'https://example.com';
+    childLink.textContent = 'Child link';
+    scrollableChild.appendChild(childLink);
+    overlayEl.appendChild(scrollableChild);
+
+    const blurAnchor = h.document.createElement('button');
+    const outsideEl = h.document.createElement('div');
+    h.document.body.appendChild(blurAnchor);
+    h.document.body.appendChild(outsideEl);
+    h.document.body.appendChild(overlayEl);
+
+    const reasons = [];
+    const overlay = createFloatingOverlay({
+      doc: h.document,
+      el: overlayEl,
+      blurTargets: [blurAnchor],
+      onClose: (reason) => reasons.push(reason),
+    });
+
+    overlay.open(blurAnchor);
+    assert.equal(overlay.isOpen(), true);
+
+    // Scroll inside overlay child -> stays open
+    scrollableChild.dispatchEvent(new h.window.Event('scroll', { bubbles: false }));
+    assert.equal(overlay.isOpen(), true);
+    assert.deepEqual(reasons, []);
+
+    // Blur onto child link inside overlay -> stays open
+    blurAnchor.dispatchEvent(
+      new h.window.FocusEvent('blur', { relatedTarget: childLink }),
+    );
+    assert.equal(overlay.isOpen(), true);
+    assert.deepEqual(reasons, []);
+
+    // Scroll outside overlay -> dismisses with 'scroll'
+    outsideEl.dispatchEvent(new h.window.Event('scroll', { bubbles: false }));
+    assert.equal(overlay.isOpen(), false);
+    assert.deepEqual(reasons, ['scroll']);
+
+    // Re-open and blur to outside element -> dismisses with 'blur'
+    overlay.open(blurAnchor);
+    assert.equal(overlay.isOpen(), true);
+    blurAnchor.dispatchEvent(
+      new h.window.FocusEvent('blur', { relatedTarget: outsideEl }),
+    );
+    assert.equal(overlay.isOpen(), false);
+    assert.deepEqual(reasons, ['scroll', 'blur']);
+
+    overlay.destroy();
   } finally {
     h.destroy();
   }

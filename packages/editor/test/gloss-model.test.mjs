@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { parseGlossTiers, serializeGlossTiers } from '@fwmd/editor';
+import {
+  isValidBcp47Tag,
+  morphsOfToken,
+  parseGlossTiers,
+  serializeGlossTiers,
+  wordsOfLine,
+} from '@fwmd/editor';
+import {
+  morphsOfToken as fwmdMorphsOfToken,
+  validTag as fwmdValidTag,
+  wordsOfLine as fwmdWordsOfLine,
+} from 'markdown-it-fwmd/gloss';
 
 test('parseGlossTiers & serializeGlossTiers: tx-only gloss', () => {
   const raw = [
@@ -161,4 +172,38 @@ test('parseGlossTiers: invalid glosses return structured errors', () => {
       assert.equal(res.reason, expectedReason);
     }
   }
+});
+
+test('gloss-model shares validTag, morphsOfToken, and wordsOfLine with markdown-it-fwmd/gloss', () => {
+  assert.equal(isValidBcp47Tag, fwmdValidTag);
+  assert.equal(morphsOfToken, fwmdMorphsOfToken);
+  assert.equal(wordsOfLine, fwmdWordsOfLine);
+
+  assert.deepEqual(morphsOfToken('---'), ['---']);
+  assert.deepEqual(morphsOfToken('='), ['=']);
+  assert.deepEqual(wordsOfLine('a =b c- d'), [['a', '=b'], ['c-', 'd']]);
+});
+
+test('parseGlossTiers preserves invalidTag flags, tierOrder, and separator-only morphemes', () => {
+  const raw = [
+    '\\ge-not_bcp  1SG- PST-',
+    '\\mb-123      nda- pa-',
+    '\\tx-seh      ndapa',
+    '\\ft-bad_tag  Note',
+  ].join('\n');
+
+  const parsed = parseGlossTiers(raw);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  assert.deepEqual(parsed.tierOrder, ['ge', 'mb', 'tx']);
+  assert.equal(parsed.txInvalidTag, undefined);
+  assert.equal(parsed.mbInvalidTag, true);
+  assert.equal(parsed.geInvalidTag, true);
+  assert.equal(parsed.freeTiers[0].invalidTag, true);
+
+  const sepOnly = parseGlossTiers('\\tx-seh foobar\n\\mb-seh --- =\n\\ge-en  --- =');
+  assert.equal(sepOnly.ok, true);
+  if (!sepOnly.ok) return;
+  assert.deepEqual(sepOnly.words, [{ tx: 'foobar', morphs: [{ mb: '---', ge: '---' }, { mb: '=', ge: '=' }] }]);
 });

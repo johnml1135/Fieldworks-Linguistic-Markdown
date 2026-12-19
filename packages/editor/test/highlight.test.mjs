@@ -96,3 +96,29 @@ test('highlightFwmd & highlightYaml highlight YAML front matter even with a lead
   assert.equal(stripHighlightTags(yamlHtml), bomYaml);
   assert.ok(yamlHtml.includes('<span class="fwmd-syn-fence">---</span>'));
 });
+
+test('highlightYaml & highlightFwmd handle YAML flow maps with } inside comments and quoted # values', () => {
+  const yaml = [
+    '---',
+    'fwmd: 1',
+    'title: "Part #1" # scalar comment with }',
+    'writing-systems:',
+    '  ar: {name: Arabic, direction: rtl} # note with } and { braces',
+    '  ta: {name: "Tamil #1", font: "Test}Font"} # trailing } comment',
+    '  en: {name: English # unclosed flow map }',
+    '---',
+  ].join('\n');
+
+  const yamlHtml = highlightYaml(yaml);
+  assert.equal(stripHighlightTags(yamlHtml), yaml);
+  assert.ok(yamlHtml.includes('<span class="fwmd-syn-comment"># note with } and { braces</span>'));
+  assert.ok(yamlHtml.includes('<span class="fwmd-syn-comment"># trailing } comment</span>'));
+  assert.ok(yamlHtml.includes('<span class="fwmd-syn-comment"># unclosed flow map }</span>'));
+  assert.ok(yamlHtml.includes('<span class="fwmd-syn-val">&quot;Tamil #1&quot;</span>'));
+  assert.ok(yamlHtml.includes('<span class="fwmd-syn-val">&quot;Test}Font&quot;</span>'));
+  assert.ok(yamlHtml.includes('<span class="fwmd-syn-val">&quot;Part #1&quot; </span>'));
+
+  const doc = `${yaml}\n\nBody paragraph.`;
+  const fwmdHtml = highlightFwmd(doc);
+  assert.equal(stripHighlightTags(fwmdHtml), doc);
+});

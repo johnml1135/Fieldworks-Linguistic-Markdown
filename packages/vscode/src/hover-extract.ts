@@ -52,7 +52,8 @@ function escapeHtml(s: string): string {
 }
 
 const HREF_ATTR_RE = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
-const MD_LINK_RE = /\[([^\]]*)\]\(\s*([^\s)]+)(?:\s+[^)]*)?\s*\)/g;
+const MD_LINK_RE = /\[([^\]]*)\]\(\s*(?:<([^>\s]+)>|([^\s)]+))(?:\s+[^)]*)?\s*\)/g;
+const AUTOLINK_RE = /<([^>\s]+)>/g;
 
 function normalizeCommandUri(rawValue: string): string | null {
   const uri = decodeHtmlEntities(rawValue).trim();
@@ -83,7 +84,12 @@ function extractCommandUris(
 
   MD_LINK_RE.lastIndex = 0;
   while ((m = MD_LINK_RE.exec(text)) !== null) {
-    addIfAllowed(m[2] ?? '');
+    addIfAllowed(m[2] ?? m[3] ?? '');
+  }
+
+  AUTOLINK_RE.lastIndex = 0;
+  while ((m = AUTOLINK_RE.exec(text)) !== null) {
+    addIfAllowed(m[1] ?? '');
   }
 }
 
@@ -93,8 +99,11 @@ function stripCommandLinks(text: string): string {
       const rawValue = dq ?? sq ?? uq ?? '';
       return normalizeCommandUri(rawValue) ? '' : full;
     })
-    .replace(MD_LINK_RE, (full, label: string, rawTarget: string) =>
-      normalizeCommandUri(rawTarget) ? label : full,
+    .replace(MD_LINK_RE, (full, label: string, angled?: string, bare?: string) =>
+      normalizeCommandUri(angled ?? bare ?? '') ? label : full,
+    )
+    .replace(AUTOLINK_RE, (full, target: string) =>
+      normalizeCommandUri(target) ? '' : full,
     );
 }
 
@@ -115,9 +124,9 @@ export function extractHoverInfo(
     }
     for (const content of h.contents) {
       if (typeof content === 'string') {
-        const trimmed = content.trim();
-        if (trimmed) {
-          parts.push({ text: trimmed, supportHtml: false, trusted: false });
+        const sanitized = stripCommandLinks(content).trim();
+        if (sanitized) {
+          parts.push({ text: sanitized, supportHtml: false, trusted: false });
         }
         continue;
       }
@@ -140,8 +149,10 @@ export function extractHoverInfo(
         if (isTrusted) {
           extractCommandUris(trimmed, enabledCommands, allowedCommands);
         }
+        const sanitized = isTrusted ? trimmed : stripCommandLinks(trimmed).trim();
+        if (!sanitized) continue;
         parts.push({
-          text: isTrusted ? trimmed : stripCommandLinks(trimmed),
+          text: sanitized,
           supportHtml,
           trusted: isTrusted,
         });

@@ -215,6 +215,31 @@ export class GlossNodeView implements NodeView {
     return tag;
   }
 
+  private syncRawValidity(
+    raw: string,
+    reparsed = parseGlossTiers(raw, this.lastResolver.defaults),
+  ): void {
+    if (!this.rawHandle) return;
+    if (reparsed.ok) {
+      this.dom.classList.remove('is-invalid');
+      this.invalidNoteEl?.remove();
+      this.invalidNoteEl = null;
+      this.rawToggleBtn.hidden = !this.isEditable();
+      this.rawToggleBtn.textContent = 'Grid';
+      this.rawToggleBtn.title = 'Switch to interlinear grid view';
+    } else {
+      this.dom.classList.add('is-invalid');
+      this.rawToggleBtn.hidden = true;
+      if (!this.invalidNoteEl) {
+        const note = this.view.dom.ownerDocument.createElement('div');
+        note.className = 'fwmd-gloss-invalid-note';
+        this.bodyEl.insertBefore(note, this.rawHandle.wrapper);
+        this.invalidNoteEl = note;
+      }
+      this.invalidNoteEl.textContent = reparsed.message;
+    }
+  }
+
   private commitRaw(newRaw: string): void {
     const pos = this.getPos();
     if (pos === undefined) return;
@@ -227,27 +252,7 @@ export class GlossNodeView implements NodeView {
       this.view.dispatch(tr);
     }
 
-    if (this.rawHandle) {
-      const reparsed = parseGlossTiers(newRaw, this.lastResolver.defaults);
-      if (reparsed.ok) {
-        this.dom.classList.remove('is-invalid');
-        this.invalidNoteEl?.remove();
-        this.invalidNoteEl = null;
-        this.rawToggleBtn.hidden = !this.isEditable();
-        this.rawToggleBtn.textContent = 'Grid';
-        this.rawToggleBtn.title = 'Switch to interlinear grid view';
-      } else {
-        this.dom.classList.add('is-invalid');
-        this.rawToggleBtn.hidden = true;
-        if (!this.invalidNoteEl) {
-          const note = this.view.dom.ownerDocument.createElement('div');
-          note.className = 'fwmd-gloss-invalid-note';
-          this.bodyEl.insertBefore(note, this.rawHandle.wrapper);
-          this.invalidNoteEl = note;
-        }
-        this.invalidNoteEl.textContent = reparsed.message;
-      }
-    }
+    this.syncRawValidity(newRaw);
   }
 
   private captureFocus(doc: Document): SavedFocus | null {
@@ -823,7 +828,13 @@ export class GlossNodeView implements NodeView {
     if (nextRaw !== this.lastCommittedRaw || editableChanged || resolverChanged) {
       this.lastCommittedRaw = nextRaw;
       if (this.rawHandle && !editableChanged && nextRaw !== this.rawHandle.getValue()) {
-        this.rawHandle.setValue(nextRaw);
+        const reparsed = parseGlossTiers(nextRaw, this.lastResolver.defaults);
+        if (!this.rawMode && reparsed.ok) {
+          this.renderBody();
+        } else {
+          this.rawHandle.setValue(nextRaw);
+          this.syncRawValidity(nextRaw, reparsed);
+        }
       } else {
         this.renderBody();
       }
