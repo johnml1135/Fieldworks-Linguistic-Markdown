@@ -103,14 +103,26 @@ export function createHighlightedTextarea(
   if (options.onFocus) textarea.addEventListener('focus', handleFocus);
 
   let resizeObserver: ResizeObserver | null = null;
+  let resizeRaf: number | null = null;
   if (autoResize && typeof ResizeObserver === 'function') {
-    let lastWidth = -1;
+    let lastObservedWidth = -1;
     resizeObserver = new ResizeObserver((entries) => {
       const w = entries[0]?.contentRect?.width ?? wrapper.clientWidth ?? 0;
-      if (w > 0 && w !== lastWidth) {
-        lastWidth = w;
-        autoSize();
-        syncScroll();
+      if (w > 0 && w !== lastObservedWidth) {
+        lastObservedWidth = w;
+        if (typeof requestAnimationFrame === 'function') {
+          if (resizeRaf !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(resizeRaf);
+          }
+          resizeRaf = requestAnimationFrame(() => {
+            resizeRaf = null;
+            autoSize();
+            syncScroll();
+          });
+        } else {
+          autoSize();
+          syncScroll();
+        }
       }
     });
     resizeObserver.observe(wrapper);
@@ -137,6 +149,10 @@ export function createHighlightedTextarea(
     syncScroll,
     autoSize,
     destroy() {
+      if (resizeRaf !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(resizeRaf);
+        resizeRaf = null;
+      }
       resizeObserver?.disconnect();
       resizeObserver = null;
       textarea.removeEventListener('input', handleInput);

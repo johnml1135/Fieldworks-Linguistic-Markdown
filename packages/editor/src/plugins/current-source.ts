@@ -95,6 +95,21 @@ export function getActiveTopLevelBlock(state: EditorState): ActiveTopLevelBlock 
   return null;
 }
 
+/**
+ * Returns the first non-`front_matter` body block in the document, if any.
+ */
+export function getFirstBodyBlock(doc: PmNode): ActiveTopLevelBlock | null {
+  let pos = 0;
+  for (let i = 0; i < doc.childCount; i++) {
+    const child = doc.child(i);
+    if (child.type.name !== 'front_matter') {
+      return { index: i, pos, node: child };
+    }
+    pos += child.nodeSize;
+  }
+  return null;
+}
+
 export function commitCurrentSourceOnView(
   view: EditorView,
   options: { preserveFocus?: boolean } = {},
@@ -140,7 +155,10 @@ export function currentSourcePlugin(
         const mode = options.initialMode ?? 'rich';
         return {
           mode,
-          activeBlock: mode === 'current' ? getActiveTopLevelBlock(instance) : null,
+          activeBlock:
+            mode === 'current'
+              ? (getActiveTopLevelBlock(instance) ?? getFirstBodyBlock(instance.doc))
+              : null,
         };
       },
       apply(tr, prev, _oldState, newState) {
@@ -153,7 +171,10 @@ export function currentSourcePlugin(
           return prev;
         }
         if (nextMode !== undefined || tr.docChanged || tr.selectionSet) {
-          return { mode, activeBlock: getActiveTopLevelBlock(newState) };
+          return {
+            mode,
+            activeBlock: getActiveTopLevelBlock(newState) ?? getFirstBodyBlock(newState.doc),
+          };
         }
         return prev;
       },

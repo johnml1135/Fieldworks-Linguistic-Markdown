@@ -671,15 +671,15 @@ body.vscode-dark,
 .fwmd-quickfix-popover {
   position: fixed;
   z-index: 9999;
-  max-width: 420px;
+  max-width: 460px;
   background: var(--fwmd-surface);
   color: var(--fwmd-fg);
   border: 1px solid var(--fwmd-border);
-  border-radius: 4px;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.16);
+  border-radius: 5px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
   font-family: var(--fwmd-font-sans);
   font-size: 12px;
-  padding: 6px 8px;
+  padding: 6px 9px;
 }
 
 .fwmd-tooltip-diag {
@@ -709,10 +709,99 @@ body.vscode-dark,
 }
 
 .fwmd-tooltip-hover {
-  margin-top: 4px;
-  padding-top: 4px;
+  max-height: 340px;
+  overflow: auto;
+  white-space: normal;
+  line-height: 1.45;
+}
+
+.fwmd-tooltip-diag + .fwmd-tooltip-hover {
+  margin-top: 6px;
+  padding-top: 6px;
   border-top: 1px solid var(--fwmd-border);
-  white-space: pre-wrap;
+}
+
+.fwmd-tooltip-hover p {
+  margin: 0 0 4px;
+}
+
+.fwmd-tooltip-hover p:last-child {
+  margin-bottom: 0;
+}
+
+.fwmd-tooltip-hover h1,
+.fwmd-tooltip-hover h2,
+.fwmd-tooltip-hover h3,
+.fwmd-tooltip-hover h4,
+.fwmd-tooltip-hover h5,
+.fwmd-tooltip-hover h6 {
+  margin: 2px 0 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.fwmd-tooltip-hover table {
+  border-collapse: collapse;
+  margin: 4px 0;
+  font-size: 11.5px;
+}
+
+.fwmd-tooltip-hover th,
+.fwmd-tooltip-hover td {
+  padding: 2px 6px 2px 0;
+  border-bottom: 1px solid var(--fwmd-border);
+  vertical-align: top;
+}
+
+.fwmd-tooltip-hover tr:last-child th,
+.fwmd-tooltip-hover tr:last-child td {
+  border-bottom: none;
+}
+
+.fwmd-tooltip-hover th {
+  font-weight: 600;
+  color: var(--fwmd-muted);
+}
+
+.fwmd-tooltip-hover small {
+  font-size: 10.5px;
+}
+
+.fwmd-tooltip-hover a {
+  color: var(--vscode-textLink-foreground, var(--fwmd-accent));
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.fwmd-tooltip-hover a:hover {
+  text-decoration: underline;
+}
+
+.fwmd-tooltip-hover code {
+  font-family: var(--fwmd-font-mono);
+  font-size: 11px;
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: var(--fwmd-code-bg);
+}
+
+.fwmd-tooltip-hover pre {
+  margin: 4px 0;
+  padding: 5px 7px;
+  border-radius: 4px;
+  background: var(--fwmd-code-bg);
+  overflow-x: auto;
+}
+
+.fwmd-tooltip-hover pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.fwmd-tooltip-hover ul,
+.fwmd-tooltip-hover ol {
+  margin: 3px 0;
+  padding-inline-start: 16px;
 }
 
 .fwmd-tooltip-action {

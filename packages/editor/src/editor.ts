@@ -46,7 +46,7 @@ import type {
 } from './host.js';
 import { CustomBlockNodeView } from './nodeviews/custom-block-nodeview.js';
 import { FrontMatterNodeView } from './nodeviews/front-matter-nodeview.js';
-import { GlossNodeView } from './nodeviews/gloss-nodeview.js';
+import { GlossNodeView, getFocusedGlossPosOnView } from './nodeviews/gloss-nodeview.js';
 import { highlightFwmd } from './highlight.js';
 import {
   createHighlightedTextarea,
@@ -57,6 +57,8 @@ import { bubbleMenuPlugin } from './plugins/bubble-menu.js';
 import {
   commitCurrentSourceOnView,
   currentSourcePlugin,
+  getActiveTopLevelBlock,
+  getFirstBodyBlock,
   setCurrentSourceModeMeta,
 } from './plugins/current-source.js';
 import { diagnosticsPlugin, setDiagnosticsMeta } from './plugins/diagnostics.js';
@@ -238,6 +240,7 @@ export interface EditorStateOptions {
   onExitCurrentToRich?: () => void;
   withUiPlugins?: boolean;
   getHover?: FwmdEditorHost['getHover'];
+  onHoverCommand?: FwmdEditorHost['onHoverCommand'];
   getCodeActions?: FwmdEditorHost['getCodeActions'];
   applyEdits?: (edits: TextChange[]) => void;
 }
@@ -284,6 +287,7 @@ export function createFwmdEditorState(
       getSourceMap: options.getSourceMap,
       isEditable: editableFn,
       getHover: options.getHover,
+      onHoverCommand: options.onHoverCommand,
       getCodeActions: options.getCodeActions,
       applyEdits: options.applyEdits,
     }),
@@ -440,6 +444,7 @@ export function createFwmdEditor(
       onExitCurrentToRich: () => editor.setMode('rich'),
       withUiPlugins: true,
       getHover: host.getHover,
+      onHoverCommand: host.onHoverCommand,
       getCodeActions: host.getCodeActions,
       applyEdits: (edits) => editor.applyEdits(edits),
     });
@@ -653,6 +658,29 @@ export function createFwmdEditor(
 
     setMode(nextMode: EditorMode): void {
       if (destroyed || mode === nextMode) return;
+      const dispatchModeSwitch = (editorView: EditorView, targetMode: EditorMode) => {
+        let tr = editorView.state.tr.setMeta(setCurrentSourceModeMeta, targetMode);
+        if (targetMode === 'current') {
+          const focusedGlossPos = getFocusedGlossPosOnView(editorView);
+          if (focusedGlossPos !== null) {
+            tr = tr.setSelection(NodeSelection.create(editorView.state.doc, focusedGlossPos));
+          } else if (!getActiveTopLevelBlock(editorView.state)) {
+            const firstBody = getFirstBodyBlock(editorView.state.doc);
+            if (firstBody) {
+              const nextSel = firstBody.node.isAtom
+                ? NodeSelection.create(editorView.state.doc, firstBody.pos)
+                : Selection.near(
+                    editorView.state.doc.resolve(
+                      Math.min(firstBody.pos + 1, editorView.state.doc.content.size),
+                    ),
+                  );
+              tr = tr.setSelection(nextSel);
+            }
+          }
+        }
+        editorView.dispatch(tr);
+        editorView.focus();
+      };
       if (nextMode === 'source' && host.onRequestNativeSource) {
         if (mode === 'current' && view && !commitCurrentSourceOnView(view)) {
           return;
@@ -688,8 +716,7 @@ export function createFwmdEditor(
           if (view) {
             view.dom.style.display = '';
             view.updateState(createEditorState(parsed.doc));
-            view.dispatch(view.state.tr.setMeta(setCurrentSourceModeMeta, nextMode));
-            view.focus();
+            dispatchModeSwitch(view, nextMode);
             syncToolbarOnView(view);
           }
           host.onModeChange?.(mode);
@@ -704,8 +731,7 @@ export function createFwmdEditor(
           syncFullSourceDom();
         }
         if (nextMode !== 'source') {
-          view.dispatch(view.state.tr.setMeta(setCurrentSourceModeMeta, nextMode));
-          view.focus();
+          dispatchModeSwitch(view, nextMode);
         }
         syncToolbarOnView(view);
       }

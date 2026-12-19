@@ -23,6 +23,8 @@ export interface EditorDiagnostic {
 export interface EditorHover {
   contents: string;
   range?: { from: number; to: number };
+  isHtml?: boolean;
+  trusted?: boolean;
 }
 
 export interface EditorCodeAction {
@@ -111,6 +113,7 @@ export interface FwmdEditorHost {
   onModeChange?(mode: EditorMode): void;
   onActiveWritingSystemChange?(info: ActiveSpanInfo | null): void;
   getHover?(mdOffset: number): Promise<EditorHover | null> | EditorHover | null;
+  onHoverCommand?(commandUri: string): void;
   getCodeActions?(mdFrom: number, mdTo: number): Promise<EditorCodeAction[]> | EditorCodeAction[];
   openPicker?(req: PickerRequest): Promise<PickerResult | null>;
   renderCustomBlock?: CustomBlockRenderer;

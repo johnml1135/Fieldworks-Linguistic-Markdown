@@ -2,6 +2,7 @@ import type { Node as PmNode } from 'prosemirror-model';
 import { type EditorState, Plugin, PluginKey } from 'prosemirror-state';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
 import type { EditorCodeAction, EditorDiagnostic, EditorHover } from '../host.js';
+import { renderHoverContent } from '../hover-sanitize.js';
 import type { TextChange } from '../serialize.js';
 import type { SourceMap } from '../source-map.js';
 
@@ -136,11 +137,30 @@ export interface DiagnosticsPluginOptions {
   getSourceMap?: () => SourceMap | null;
   isEditable?: () => boolean;
   getHover?: (mdOffset: number) => Promise<EditorHover | null> | EditorHover | null;
+  onHoverCommand?: (commandUri: string) => void;
   getCodeActions?: (
     mdFrom: number,
     mdTo: number,
   ) => Promise<EditorCodeAction[]> | EditorCodeAction[];
   applyEdits?: (edits: TextChange[]) => void;
+}
+
+function positionTooltip(el: HTMLElement, x: number, y: number, doc: Document): void {
+  const win = doc.defaultView;
+  const vw = win?.innerWidth ?? 1024;
+  const vh = win?.innerHeight ?? 768;
+  el.style.left = '0px';
+  el.style.top = '0px';
+  el.hidden = false;
+  const w = Math.max(120, el.offsetWidth || 280);
+  const h = Math.max(24, el.offsetHeight || 80);
+  const left = Math.max(8, Math.min(x, vw - w - 8));
+  let top = y + 8;
+  if (top + h > vh - 8) {
+    top = Math.max(8, y - h - 8);
+  }
+  el.style.left = `${left}px`;
+  el.style.top = `${top}px`;
 }
 
 function positionFloating(el: HTMLElement, x: number, y: number, doc: Document): void {
@@ -204,10 +224,40 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
       }
 
       let hoverTimer: ReturnType<typeof setTimeout> | null = null;
+      let leaveTimer: ReturnType<typeof setTimeout> | null = null;
+      let tooltipHovered = false;
       let hoverSeq = 0;
       let actionSeq = 0;
       let tooltipEl: HTMLDivElement | null = null;
       let popoverEl: HTMLDivElement | null = null;
+
+      const clearLeaveTimer = () => {
+        if (leaveTimer !== null) {
+          clearTimeout(leaveTimer);
+          leaveTimer = null;
+        }
+      };
+
+      const hideTooltip = () => {
+        if (hoverTimer !== null) {
+          clearTimeout(hoverTimer);
+          hoverTimer = null;
+        }
+        clearLeaveTimer();
+        tooltipHovered = false;
+        hoverSeq++;
+        if (tooltipEl) tooltipEl.hidden = true;
+      };
+
+      const scheduleHideTooltip = () => {
+        clearLeaveTimer();
+        leaveTimer = setTimeout(() => {
+          leaveTimer = null;
+          if (!tooltipHovered) {
+            hideTooltip();
+          }
+        }, 180);
+      };
 
       const ensureTooltip = (): HTMLDivElement => {
         if (!tooltipEl) {
@@ -215,6 +265,16 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
           tooltipEl.className = 'fwmd-tooltip';
           tooltipEl.setAttribute('role', 'tooltip');
           tooltipEl.hidden = true;
+          tooltipEl.addEventListener('mouseenter', () => {
+            tooltipHovered = true;
+            clearLeaveTimer();
+          });
+          tooltipEl.addEventListener('mouseleave', (e) => {
+            tooltipHovered = false;
+            const next = e.relatedTarget as Node | null;
+            if (next && editorView.dom.contains(next)) return;
+            scheduleHideTooltip();
+          });
           doc.body.appendChild(tooltipEl);
         }
         return tooltipEl;
@@ -229,15 +289,6 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
           doc.body.appendChild(popoverEl);
         }
         return popoverEl;
-      };
-
-      const hideTooltip = () => {
-        if (hoverTimer !== null) {
-          clearTimeout(hoverTimer);
-          hoverTimer = null;
-        }
-        hoverSeq++;
-        if (tooltipEl) tooltipEl.hidden = true;
       };
 
       const hidePopover = () => {
@@ -295,11 +346,14 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
       };
 
       const onMouseMove = (e: MouseEvent) => {
+        if (tooltipHovered) return;
+        clearLeaveTimer();
         if (hoverTimer !== null) clearTimeout(hoverTimer);
         const clientX = e.clientX;
         const clientY = e.clientY;
         hoverTimer = setTimeout(async () => {
           hoverTimer = null;
+          if (tooltipHovered) return;
           const seq = ++hoverSeq;
           const hit = editorView.posAtCoords({ left: clientX, top: clientY });
           if (!hit) {
@@ -319,7 +373,7 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
               }
             }
           }
-          if (seq !== hoverSeq) return;
+          if (seq !== hoverSeq || tooltipHovered) return;
 
           if (diags.length === 0 && !hoverInfo?.contents) {
             if (tooltipEl) tooltipEl.hidden = true;
@@ -347,7 +401,12 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
           if (hoverInfo?.contents) {
             const hoverEl = doc.createElement('div');
             hoverEl.className = 'fwmd-tooltip-hover';
-            hoverEl.textContent = hoverInfo.contents;
+            hoverEl.appendChild(
+              renderHoverContent(doc, hoverInfo, (commandUri) => {
+                hideTooltip();
+                options.onHoverCommand?.(commandUri);
+              }),
+            );
             tip.appendChild(hoverEl);
           }
 
@@ -364,15 +423,18 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
             tip.appendChild(fixBtn);
           }
 
-          positionFloating(tip, clientX, clientY, doc);
-          tip.hidden = false;
+          positionTooltip(tip, clientX, clientY, doc);
         }, 250);
       };
 
       const onMouseLeave = (e: MouseEvent) => {
+        if (hoverTimer !== null) {
+          clearTimeout(hoverTimer);
+          hoverTimer = null;
+        }
         const next = e.relatedTarget as Node | null;
         if (next && tooltipEl && tooltipEl.contains(next)) return;
-        hideTooltip();
+        scheduleHideTooltip();
       };
 
       const onKeyDown = (e: KeyboardEvent) => {
