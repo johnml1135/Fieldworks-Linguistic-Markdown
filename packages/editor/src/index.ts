@@ -130,6 +130,7 @@ export {
   diagnosticsPluginKey,
   getDiagnosticsAtPos,
   setDiagnosticsMeta,
+  setIgnoreDiagnosticSourcesMeta,
   triggerQuickFixOnView,
   type DiagnosticsPluginOptions,
   type DiagnosticsState,

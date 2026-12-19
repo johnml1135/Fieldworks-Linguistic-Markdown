@@ -904,3 +904,44 @@ test('Current <-> Rich toggle across .fwmd-v, gloss cell, heading, paragraph, ta
     await close();
   }
 });
+
+test('diagnostics: cSpell suppressed on vernacular span, kept on English prose, and tooltip displays source', { skip: skipReason }, async () => {
+  const { page, close } = await openPage(browserWsUrl, editUrl, 1120, 820);
+  try {
+    const setup = await page.eval(`
+      ${HELPERS}
+      const doc = ${JSON.stringify(SAMPLE_DOC)};
+      const enIdx = doc.indexOf('prefix');
+      const vIdx = doc.indexOf('[ndapalita]{.v}') + 1;
+      window.postMessage({
+        type: 'setDiagnostics',
+        version: 0,
+        diagnostics: [
+          { severity: 'info', message: '"prefix": Unknown word.', source: 'cSpell', from: enIdx, to: enIdx + 6 },
+          { severity: 'info', message: '"ndapalita": Unknown word.', source: 'cSpell', from: vIdx, to: vIdx + 9 },
+        ],
+      }, '*');
+      await wait(40);
+      const diags = [...document.querySelectorAll('.fwmd-diag-info')].map((el) => el.textContent);
+      const enSpan = [...document.querySelectorAll('.fwmd-diag-info')].find((el) => el.textContent.includes('prefix'));
+      const r = enSpan.getBoundingClientRect();
+      return { diags, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    `);
+    assert.deepEqual(setup.diags, ['prefix'], 'cSpell must highlight English prose and stay suppressed on .v vernacular');
+
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: setup.x, y: setup.y });
+    const tip = await page.eval(`
+      ${HELPERS}
+      await wait(320);
+      const el = document.querySelector('.fwmd-tooltip-diag');
+      return {
+        visible: isVisible(el),
+        text: el?.textContent || '',
+      };
+    `);
+    assert.equal(tip.visible, true);
+    assert.ok(tip.text.includes('(cSpell)'), `expected tooltip to display (cSpell) source, got: ${tip.text}`);
+  } finally {
+    await close();
+  }
+});

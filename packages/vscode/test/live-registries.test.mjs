@@ -8,6 +8,8 @@ const {
   FlushEpochGuard,
   shouldRequestLiveFlush,
   getCustomTabUri,
+  isFwmdCustomViewType,
+  pickLiveViewType,
   isDiagnosticRevealSelection,
   computeMinimalTextChange,
 } = loadTs('src/live-registries.ts');
@@ -220,7 +222,7 @@ test('shouldRequestLiveFlush only queries active sessions or sessions with pendi
   );
 });
 
-test('getCustomTabUri matches only the expected custom editor viewType', () => {
+test('getCustomTabUri, isFwmdCustomViewType, and pickLiveViewType support fw.md and plain .md', () => {
   assert.equal(
     getCustomTabUri(
       { viewType: 'fwmd.liveEditor', uri: { toString: () => 'file:///a.fw.md' } },
@@ -228,6 +230,18 @@ test('getCustomTabUri matches only the expected custom editor viewType', () => {
     ),
     'file:///a.fw.md',
   );
+  assert.equal(
+    getCustomTabUri(
+      { viewType: 'fwmd.liveEditorMarkdown', uri: { toString: () => 'file:///b.md' } },
+      ['fwmd.liveEditor', 'fwmd.liveEditorMarkdown'],
+    ),
+    'file:///b.md',
+  );
+  assert.equal(isFwmdCustomViewType('fwmd.liveEditor'), true);
+  assert.equal(isFwmdCustomViewType('fwmd.liveEditorMarkdown'), true);
+  assert.equal(isFwmdCustomViewType('default'), false);
+  assert.equal(pickLiveViewType({ path: '/notes/sample.fw.md' }), 'fwmd.liveEditor');
+  assert.equal(pickLiveViewType({ path: '/notes/README.md' }), 'fwmd.liveEditorMarkdown');
   assert.equal(
     getCustomTabUri({ uri: { toString: () => 'file:///a.fw.md' } }, 'fwmd.liveEditor'),
     undefined,

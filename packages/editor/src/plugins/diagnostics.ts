@@ -1,14 +1,24 @@
-import type { Node as PmNode } from 'prosemirror-model';
+import { parseFrontMatter } from 'markdown-it-fwmd/ws';
+import type { Mark, Node as PmNode } from 'prosemirror-model';
 import { type EditorState, Plugin, PluginKey } from 'prosemirror-state';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
-import type { EditorCodeAction, EditorDiagnostic, EditorHover } from '../host.js';
+import type {
+  EditorCodeAction,
+  EditorDiagnostic,
+  EditorHover,
+  WritingSystemOverride,
+} from '../host.js';
 import { renderHoverContent } from '../hover-sanitize.js';
 import type { TextChange } from '../serialize.js';
 import type { SourceMap } from '../source-map.js';
+import { createWsResolver, type WsResolver } from '../ws-resolve.js';
+import { setWritingSystemsMeta, wsDecorationsPluginKey } from './ws-decorations.js';
 
 export interface DiagnosticsState {
   version: number;
+  rawDecorations: DecorationSet;
   decorations: DecorationSet;
+  ignoreSources: readonly string[];
 }
 
 export interface SetDiagnosticsPayload {
@@ -19,6 +29,7 @@ export interface SetDiagnosticsPayload {
 
 export const diagnosticsPluginKey = new PluginKey<DiagnosticsState>('fwmd-diagnostics');
 export const setDiagnosticsMeta = 'fwmd-set-diagnostics';
+export const setIgnoreDiagnosticSourcesMeta = 'fwmd-set-ignore-diag-sources';
 const quickFixHandlers = new WeakMap<EditorView, () => void>();
 
 function diagClass(severity: EditorDiagnostic['severity']): string {
@@ -95,7 +106,172 @@ function makeDiagnosticDecoration(
   return null;
 }
 
-function buildDiagnosticsDecorations(
+function normalizeIgnoreSources(sources?: readonly string[]): string[] {
+  if (!sources || sources.length === 0) return [];
+  const out: string[] = [];
+  for (const s of sources) {
+    const t = String(s).trim().toLowerCase();
+    if (t && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
+const NON_LATIN_LANG_RE =
+  /^(?:ar|fa|ur|he|yi|ta|hi|bn|pa|gu|mr|ne|kn|ml|te|si|th|lo|km|my|zh|ja|ko|ru|uk|bg|el|am|ti)(?:-|$)/i;
+const NON_LATIN_FONT_RE =
+  /(?:Tamil|Arabic|Devanagari|Annapurna|Scheherazade|Naskh|Nastaliq|Padauk|Abyssinica|Ezra|Galatia|Bengali|Telugu|Kannada|Malayalam|Ethiopic|Hebrew|Greek|Thai|Lao|Khmer|Myanmar|Tibetan|CJK|Tai Heritage)/i;
+const UNICODE_LETTER_RE = /\p{L}/gu;
+const LATIN_SCRIPT_RE = /^\p{Script=Latin}$/u;
+
+function isAnalysisLatin(analysisTag: string | null, resolver: WsResolver | null): boolean {
+  if (!analysisTag) return true;
+  const scriptSubtag = /(?:^|-)([a-z]{4})(?:-|$)/i.exec(analysisTag);
+  if (scriptSubtag) {
+    return scriptSubtag[1].toLowerCase() === 'latn';
+  }
+  if (resolver) {
+    const resolved = resolver.resolve(analysisTag);
+    if (resolved.direction === 'rtl') return false;
+    if (resolved.font && NON_LATIN_FONT_RE.test(resolved.font)) return false;
+  }
+  return !NON_LATIN_LANG_RE.test(analysisTag);
+}
+
+function isNonAnalysisWsAttrs(
+  via: unknown,
+  lang: unknown,
+  analysisTag: string | null,
+): boolean {
+  if (via === 'v') return true;
+  if (typeof lang === 'string') {
+    const trimmed = lang.trim().toLowerCase();
+    if (trimmed && trimmed !== analysisTag) return true;
+  }
+  return false;
+}
+
+function hasNonAnalysisWsMark(marks: readonly Mark[], analysisTag: string | null): boolean {
+  for (const m of marks) {
+    if (m.type.name === 'ws' && isNonAnalysisWsAttrs(m.attrs.via, m.attrs.lang, analysisTag)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasNonLatinLetters(text: string): boolean {
+  UNICODE_LETTER_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = UNICODE_LETTER_RE.exec(text)) !== null) {
+    if (!LATIN_SCRIPT_RE.test(m[0])) return true;
+  }
+  return false;
+}
+
+function readResolverFromDoc(
+  doc: PmNode,
+  hostWs?: Record<string, WritingSystemOverride>,
+): WsResolver {
+  let meta = null;
+  if (doc.childCount > 0 && doc.child(0).type.name === 'front_matter') {
+    meta = parseFrontMatter(String(doc.child(0).attrs.raw || '')).frontMatter;
+  }
+  return createWsResolver(meta, hostWs);
+}
+
+function shouldSuppressDiagnostic(
+  doc: PmNode,
+  rawFrom: number,
+  rawTo: number,
+  diag: EditorDiagnostic,
+  ignoreSet: ReadonlySet<string>,
+  resolver: WsResolver | null,
+): boolean {
+  const src = diag.source?.trim().toLowerCase();
+  if (!src || ignoreSet.size === 0 || !ignoreSet.has(src)) return false;
+
+  const max = doc.content.size;
+  if (max === 0) return false;
+
+  const from = Math.max(0, Math.min(max, Math.min(rawFrom, rawTo)));
+  const to = Math.max(0, Math.min(max, Math.max(rawFrom, rawTo)));
+  const analysisTag = resolver?.defaults.analysis?.trim().toLowerCase() || null;
+
+  const nodeAtFrom = doc.nodeAt(from);
+  if (
+    nodeAtFrom &&
+    (nodeAtFrom.type.name === 'front_matter' || nodeAtFrom.type.name === 'gloss_block')
+  ) {
+    return true;
+  }
+
+  const checkResolvedAncestors = (pos: number): boolean => {
+    const $p = doc.resolve(pos);
+    for (let d = $p.depth; d >= 1; d--) {
+      const anc = $p.node(d);
+      if (anc.type.name === 'front_matter' || anc.type.name === 'gloss_block') {
+        return true;
+      }
+      if (
+        anc.type.name === 'fenced_div' &&
+        isNonAnalysisWsAttrs(anc.attrs.via, anc.attrs.lang, analysisTag)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (checkResolvedAncestors(from) || (to !== from && checkResolvedAncestors(to))) {
+    return true;
+  }
+
+  if (from === to) {
+    const $p = doc.resolve(from);
+    if (hasNonAnalysisWsMark($p.marks(), analysisTag)) return true;
+    if ($p.parent.isTextblock && $p.parentOffset < $p.parent.content.size) {
+      const $after = doc.resolve(Math.min(max, from + 1));
+      if (hasNonAnalysisWsMark($after.marks(), analysisTag)) return true;
+    }
+  } else {
+    let suppressedByRange = false;
+    doc.nodesBetween(from, to, (node) => {
+      if (suppressedByRange) return false;
+      if (node.type.name === 'front_matter' || node.type.name === 'gloss_block') {
+        suppressedByRange = true;
+        return false;
+      }
+      if (
+        node.type.name === 'fenced_div' &&
+        isNonAnalysisWsAttrs(node.attrs.via, node.attrs.lang, analysisTag)
+      ) {
+        suppressedByRange = true;
+        return false;
+      }
+      if (node.isInline && hasNonAnalysisWsMark(node.marks, analysisTag)) {
+        suppressedByRange = true;
+        return false;
+      }
+    });
+    if (suppressedByRange) return true;
+  }
+
+  if (isAnalysisLatin(analysisTag, resolver)) {
+    const spannedText =
+      from < to
+        ? doc.textBetween(from, to, ' ', ' ')
+        : doc.resolve(from).parent.isTextblock
+          ? doc.resolve(from).parent.textContent
+          : '';
+    if (spannedText && hasNonLatinLetters(spannedText)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function buildRawDiagnosticsDecorations(
   doc: PmNode,
   payload: SetDiagnosticsPayload,
 ): DecorationSet {
@@ -106,6 +282,30 @@ function buildDiagnosticsDecorations(
     if (deco) decos.push(deco);
   }
   return DecorationSet.create(doc, decos);
+}
+
+function filterDiagnosticDecorations(
+  doc: PmNode,
+  rawDecorations: DecorationSet,
+  ignoreSources: readonly string[],
+  resolver: WsResolver | null,
+): DecorationSet {
+  if (rawDecorations === DecorationSet.empty || ignoreSources.length === 0) {
+    return rawDecorations;
+  }
+  const ignoreSet = new Set(ignoreSources);
+  const all = rawDecorations.find();
+  if (all.length === 0) return rawDecorations;
+
+  const kept: Decoration[] = [];
+  for (const d of all) {
+    const diag = (d.spec as { diagnostic?: EditorDiagnostic } | undefined)?.diagnostic;
+    if (!diag || !shouldSuppressDiagnostic(doc, d.from, d.to, diag, ignoreSet, resolver)) {
+      kept.push(d);
+    }
+  }
+  if (kept.length === all.length) return rawDecorations;
+  return DecorationSet.create(doc, kept);
 }
 
 export function getDiagnosticsAtPos(
@@ -135,6 +335,8 @@ export function triggerQuickFixOnView(view: EditorView): boolean {
 
 export interface DiagnosticsPluginOptions {
   getSourceMap?: () => SourceMap | null;
+  getHostWs?: () => Record<string, WritingSystemOverride>;
+  ignoreDiagnosticSourcesInVernacular?: readonly string[];
   isEditable?: () => boolean;
   getHover?: (mdOffset: number) => Promise<EditorHover | null> | EditorHover | null;
   onHoverCommand?: (commandUri: string) => void;
@@ -175,33 +377,63 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
   return new Plugin<DiagnosticsState>({
     key: diagnosticsPluginKey,
     state: {
-      init(_config, instance) {
+      init() {
         return {
           version: -1,
+          rawDecorations: DecorationSet.empty,
           decorations: DecorationSet.empty,
+          ignoreSources: normalizeIgnoreSources(options.ignoreDiagnosticSourcesInVernacular),
         };
-        void instance;
       },
-      apply(tr, prev) {
+      apply(tr, prev, _oldState, newState) {
+        const nextIgnore = tr.getMeta(setIgnoreDiagnosticSourcesMeta) as
+          | readonly string[]
+          | undefined;
+        const ignoreChanged = nextIgnore !== undefined;
+        const ignoreSources = ignoreChanged
+          ? normalizeIgnoreSources(nextIgnore)
+          : prev.ignoreSources;
+        const hostWsChanged = tr.getMeta(setWritingSystemsMeta) !== undefined;
+
+        const resolver =
+          wsDecorationsPluginKey.getState(newState)?.resolver ??
+          readResolverFromDoc(tr.doc, options.getHostWs?.());
+
         const payload = tr.getMeta(setDiagnosticsMeta) as SetDiagnosticsPayload | undefined;
         if (payload) {
           if (payload.version < prev.version) {
+            const rawDecorations = tr.docChanged
+              ? prev.rawDecorations.map(tr.mapping, tr.doc)
+              : prev.rawDecorations;
             return {
               version: prev.version,
-              decorations: tr.docChanged ? prev.decorations.map(tr.mapping, tr.doc) : prev.decorations,
+              rawDecorations,
+              decorations: filterDiagnosticDecorations(tr.doc, rawDecorations, ignoreSources, resolver),
+              ignoreSources,
             };
           }
+          const rawDecorations = buildRawDiagnosticsDecorations(tr.doc, payload);
           return {
             version: payload.version,
-            decorations: buildDiagnosticsDecorations(tr.doc, payload),
+            rawDecorations,
+            decorations: filterDiagnosticDecorations(tr.doc, rawDecorations, ignoreSources, resolver),
+            ignoreSources,
           };
         }
-        if (tr.docChanged && prev.decorations !== DecorationSet.empty) {
+
+        if (tr.docChanged || ignoreChanged || hostWsChanged) {
+          const rawDecorations =
+            tr.docChanged && prev.rawDecorations !== DecorationSet.empty
+              ? prev.rawDecorations.map(tr.mapping, tr.doc)
+              : prev.rawDecorations;
           return {
             version: prev.version,
-            decorations: prev.decorations.map(tr.mapping, tr.doc),
+            rawDecorations,
+            decorations: filterDiagnosticDecorations(tr.doc, rawDecorations, ignoreSources, resolver),
+            ignoreSources,
           };
         }
+
         return prev;
       },
     },
@@ -389,10 +621,15 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
             const msg = doc.createElement('span');
             msg.textContent = entry.diagnostic.message;
             row.appendChild(msg);
-            if (entry.diagnostic.code) {
+            const srcLabel = entry.diagnostic.source?.trim();
+            const codeLabel = entry.diagnostic.code?.trim();
+            if (srcLabel || codeLabel) {
               const code = doc.createElement('span');
               code.className = 'fwmd-tooltip-code';
-              code.textContent = ` (${entry.diagnostic.code})`;
+              code.textContent =
+                srcLabel && codeLabel
+                  ? ` [${srcLabel}: ${codeLabel}]`
+                  : ` (${srcLabel || codeLabel})`;
               row.appendChild(code);
             }
             tip.appendChild(row);

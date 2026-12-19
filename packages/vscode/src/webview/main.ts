@@ -46,6 +46,7 @@ let lastWritingSystems: Record<string, WritingSystemOverride> = {};
 let lastEditable = true;
 let lastDiagnostics: EditorDiagnostic[] = [];
 let lastNativeSource = false;
+let lastIgnoreDiagnosticSources: string[] = ['cSpell'];
 let localEditorVersion = 0;
 let nextRequestId = 1;
 
@@ -228,6 +229,7 @@ function mountEditor(msg: Extract<HostToWebview, { type: 'init' }>): void {
   lastEditable = msg.editable;
   lastDiagnostics = msg.diagnostics;
   lastNativeSource = !!msg.nativeSource;
+  lastIgnoreDiagnosticSources = msg.ignoreDiagnosticSourcesInVernacular ?? ['cSpell'];
   customBlockLanguages = new Set(
     (msg.customBlockLanguages ?? []).map((lang) => lang.trim().toLowerCase()).filter(Boolean),
   );
@@ -236,6 +238,7 @@ function mountEditor(msg: Extract<HostToWebview, { type: 'init' }>): void {
   editor = createFwmdEditor(editorSlot, msg.text, {
     writingSystems: msg.writingSystems,
     editable: msg.editable,
+    ignoreDiagnosticSourcesInVernacular: lastIgnoreDiagnosticSources,
     onRequestNativeSource: lastNativeSource
       ? () => vscode.postMessage({ type: 'openAsText' })
       : undefined,
@@ -338,6 +341,10 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
         vscode.postMessage({ type: 'activeWs', info: editor.getActiveWritingSystem() });
       }
       break;
+    case 'setIgnoreDiagnosticSources':
+      lastIgnoreDiagnosticSources = msg.sources;
+      editor?.setIgnoreDiagnosticSourcesInVernacular?.(msg.sources);
+      break;
     case 'setDiagnostics':
       if (msg.version >= localEditorVersion) {
         lastDiagnostics = msg.diagnostics;
@@ -386,6 +393,7 @@ window.addEventListener('message', (event: MessageEvent<HostToWebview>) => {
           diagnosticsVersion: 0,
           customBlockLanguages: [...customBlockLanguages],
           nativeSource: lastNativeSource,
+          ignoreDiagnosticSourcesInVernacular: lastIgnoreDiagnosticSources,
         });
         vscode.postMessage({ type: 'versionSync', version: 0 });
       }
