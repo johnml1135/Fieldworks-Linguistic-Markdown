@@ -34,75 +34,83 @@ function computeExampleNumbers(doc: PmNode): ExampleNumbersState {
   const decos: Decoration[] = [];
   let n = 0;
 
-  const walk = (container: PmNode, contentStart: number) => {
+  const walkChildren = (container: PmNode, contentStart: number) => {
     let pos = contentStart;
     for (let i = 0; i < container.childCount; i++) {
       const child = container.child(i);
-      if (isExampleDiv(child)) {
-        const directGlosses: { pos: number; node: PmNode; valid: boolean }[] = [];
-        let gPos = pos + 1;
-        for (let j = 0; j < child.childCount; j++) {
-          const gc = child.child(j);
-          if (gc.type.name === 'gloss_block') {
-            const valid = parseGlossTiers(String(gc.attrs.raw || '')).ok;
-            directGlosses.push({ pos: gPos, node: gc, valid });
-            handledGlossPos.add(gPos);
-          }
-          gPos += gc.nodeSize;
-        }
+      visit(child, pos);
+      pos += child.nodeSize;
+    }
+  };
 
-        if (directGlosses.some((g) => g.valid)) {
-          const groupNum = String(++n);
-          const groupLabel = `(${groupNum})`;
-          groupNumbers.set(pos, groupLabel);
-          decos.push(
-            Decoration.node(pos, pos + child.nodeSize, {
-              'data-example-group-number': groupLabel,
-            }),
-          );
-          let k = 0;
-          for (const g of directGlosses) {
-            if (g.valid) {
-              const label = `(${groupNum}${letter(++k)})`;
-              numbers.set(g.pos, label);
-              decos.push(
-                Decoration.node(g.pos, g.pos + g.node.nodeSize, {
-                  'data-example-number': label,
-                }),
-              );
-            }
-          }
+  const visit = (node: PmNode, pos: number) => {
+    if (isExampleDiv(node)) {
+      const directGlosses: { pos: number; node: PmNode; valid: boolean }[] = [];
+      let gPos = pos + 1;
+      for (let j = 0; j < node.childCount; j++) {
+        const gc = node.child(j);
+        if (gc.type.name === 'gloss_block') {
+          const valid = parseGlossTiers(String(gc.attrs.raw || '')).ok;
+          directGlosses.push({ pos: gPos, node: gc, valid });
+          handledGlossPos.add(gPos);
         }
+        gPos += gc.nodeSize;
+      }
 
-        // Recurse into non-gloss children of the example group in document order
-        let subPos = pos + 1;
-        for (let j = 0; j < child.childCount; j++) {
-          const gc = child.child(j);
-          if (gc.type.name !== 'gloss_block' && !gc.isLeaf) {
-            walk(gc, subPos + 1);
-          }
-          subPos += gc.nodeSize;
-        }
-      } else if (child.type.name === 'gloss_block') {
-        if (!handledGlossPos.has(pos)) {
-          if (parseGlossTiers(String(child.attrs.raw || '')).ok) {
-            const label = `(${++n})`;
-            numbers.set(pos, label);
+      if (directGlosses.some((g) => g.valid)) {
+        const groupNum = String(++n);
+        const groupLabel = `(${groupNum})`;
+        groupNumbers.set(pos, groupLabel);
+        decos.push(
+          Decoration.node(pos, pos + node.nodeSize, {
+            'data-example-group-number': groupLabel,
+          }),
+        );
+        let k = 0;
+        for (const g of directGlosses) {
+          if (g.valid) {
+            const label = `(${groupNum}${letter(++k)})`;
+            numbers.set(g.pos, label);
             decos.push(
-              Decoration.node(pos, pos + child.nodeSize, {
+              Decoration.node(g.pos, g.pos + g.node.nodeSize, {
                 'data-example-number': label,
               }),
             );
           }
         }
-      } else if (!child.isLeaf) {
-        walk(child, pos + 1);
       }
-      pos += child.nodeSize;
+
+      // Recurse into non-gloss children (including nested .example divs) in document order
+      let subPos = pos + 1;
+      for (let j = 0; j < node.childCount; j++) {
+        const gc = node.child(j);
+        if (gc.type.name !== 'gloss_block' && !gc.isLeaf) {
+          visit(gc, subPos);
+        }
+        subPos += gc.nodeSize;
+      }
+      return;
+    }
+
+    if (node.type.name === 'gloss_block') {
+      if (!handledGlossPos.has(pos) && parseGlossTiers(String(node.attrs.raw || '')).ok) {
+        const label = `(${++n})`;
+        numbers.set(pos, label);
+        decos.push(
+          Decoration.node(pos, pos + node.nodeSize, {
+            'data-example-number': label,
+          }),
+        );
+      }
+      return;
+    }
+
+    if (!node.isLeaf) {
+      walkChildren(node, pos + 1);
     }
   };
 
-  walk(doc, 0);
+  walkChildren(doc, 0);
   return {
     numbers,
     groupNumbers,

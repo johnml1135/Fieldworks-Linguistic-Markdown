@@ -11,11 +11,12 @@ import {
 } from '../commands.js';
 import type { EditorMode, WritingSystemOverride } from '../host.js';
 import { fwmdSchema } from '../schema.js';
+import { createFloatingOverlay } from './floating-overlay.js';
 import { type LinkPopoverHandle, openLinkPopover } from './link-popover.js';
 import { formatShortcut } from './shortcut.js';
 import { isSlashMenuOpen } from './slash-menu.js';
 import { getActiveWritingSystemFromState } from './ws-decorations.js';
-import { buildWsPickerDropdownContent, positionDropdown } from './ws-picker.js';
+import { buildWsPickerDropdownContent } from './ws-picker.js';
 
 export const bubbleMenuPluginKey = new PluginKey('fwmd-bubble-menu');
 
@@ -39,25 +40,46 @@ export function bubbleMenuPlugin(options: BubbleMenuPluginOptions): Plugin {
       menuEl.className = 'fwmd-bubble-menu';
       menuEl.setAttribute('role', 'toolbar');
       menuEl.setAttribute('aria-label', 'Selection formatting');
-      menuEl.hidden = true;
       doc.body.appendChild(menuEl);
 
       const wsDropdownEl = doc.createElement('div');
       wsDropdownEl.className = 'fwmd-dropdown';
       wsDropdownEl.setAttribute('role', 'menu');
-      wsDropdownEl.hidden = true;
       doc.body.appendChild(wsDropdownEl);
 
       let linkPopover: LinkPopoverHandle | null = null;
       let suppressed = false;
 
+      const wsOverlay = createFloatingOverlay({
+        doc,
+        el: wsDropdownEl,
+        estimatedSize: { width: 250, height: 280 },
+        ignoredOutsideEls: () => [menuEl],
+        onClose: (reason) => {
+          if (reason === 'escape') suppressed = true;
+        },
+      });
+
+      const menuOverlay = createFloatingOverlay({
+        doc,
+        el: menuEl,
+        estimatedSize: { width: 330, height: 36 },
+        placement: 'above',
+        align: 'center',
+        gap: 6,
+        dismissOnOutsideClick: false,
+        onClose: (reason) => {
+          if (reason === 'escape') suppressed = true;
+          wsOverlay.close('programmatic');
+        },
+      });
+
       const closeWsDropdown = () => {
-        wsDropdownEl.hidden = true;
+        wsOverlay.close('programmatic');
       };
 
       const hide = () => {
-        closeWsDropdown();
-        menuEl.hidden = true;
+        menuOverlay.close('programmatic');
       };
 
       const runCmd = (cmd: Command) => {
@@ -112,7 +134,7 @@ export function bubbleMenuPlugin(options: BubbleMenuPluginOptions): Plugin {
         runCmd(toggleWritingSystem({ via: 'a' })),
       );
       const langBtn = makeBtn('Lang ▾', 'Choose writing system', 'fwmd-tb-dropdown-btn', (btn) => {
-        if (!wsDropdownEl.hidden) {
+        if (wsOverlay.isOpen()) {
           closeWsDropdown();
           return;
         }
@@ -123,8 +145,7 @@ export function bubbleMenuPlugin(options: BubbleMenuPluginOptions): Plugin {
           container: wsDropdownEl,
           onClose: closeWsDropdown,
         });
-        positionDropdown(wsDropdownEl, btn, doc, 250, 280);
-        wsDropdownEl.hidden = false;
+        wsOverlay.open(btn);
       });
 
       menuEl.appendChild(boldBtn);
@@ -174,51 +195,21 @@ export function bubbleMenuPlugin(options: BubbleMenuPluginOptions): Plugin {
 
         const start = view.coordsAtPos(sel.from);
         const end = view.coordsAtPos(sel.to);
-        const win = doc.defaultView;
-        const vw = win?.innerWidth ?? 1024;
-        const centerX = (start.left + end.right) / 2;
-        const estW = 330;
-        const left = Math.max(8, Math.min(centerX - estW / 2, vw - estW - 8));
-        const top = Math.max(8, start.top - 42);
-        menuEl.style.left = `${left}px`;
-        menuEl.style.top = `${top}px`;
-        menuEl.hidden = false;
+        menuOverlay.open({
+          left: start.left,
+          right: end.right,
+          top: start.top,
+          bottom: start.bottom,
+        });
       };
 
       const onBlur = (e: FocusEvent) => {
         const next = e.relatedTarget as Node | null;
         if (next && (menuEl.contains(next) || wsDropdownEl.contains(next))) return;
-        hide();
+        menuOverlay.close('blur');
       };
 
-      const onScroll = () => {
-        if (!menuEl.hidden) hide();
-      };
-
-      const onDocKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape' && (!menuEl.hidden || !wsDropdownEl.hidden)) {
-          suppressed = true;
-          hide();
-        }
-      };
-
-      const onDocMouseDown = (e: MouseEvent) => {
-        const target = e.target as Node | null;
-        if (
-          !wsDropdownEl.hidden &&
-          target &&
-          !wsDropdownEl.contains(target) &&
-          !menuEl.contains(target)
-        ) {
-          closeWsDropdown();
-        }
-      };
-
-      const win = doc.defaultView;
       editorView.dom.addEventListener('blur', onBlur);
-      win?.addEventListener('scroll', onScroll, true);
-      doc.addEventListener('keydown', onDocKeyDown);
-      doc.addEventListener('mousedown', onDocMouseDown);
 
       const unsubEditable = options.subscribeEditable?.(() => {
         if (!options.isEditable()) hide();
@@ -235,11 +226,8 @@ export function bubbleMenuPlugin(options: BubbleMenuPluginOptions): Plugin {
           unsubEditable?.();
           linkPopover?.destroy();
           editorView.dom.removeEventListener('blur', onBlur);
-          win?.removeEventListener('scroll', onScroll, true);
-          doc.removeEventListener('keydown', onDocKeyDown);
-          doc.removeEventListener('mousedown', onDocMouseDown);
-          menuEl.remove();
-          wsDropdownEl.remove();
+          wsOverlay.destroy();
+          menuOverlay.destroy();
         },
       };
     },

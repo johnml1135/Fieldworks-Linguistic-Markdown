@@ -1,6 +1,48 @@
 import { Schema, type MarkSpec, type NodeSpec } from 'prosemirror-model';
 import { tableNodes } from 'prosemirror-tables';
 import { type AttrPair, toDomFwmdAttrs } from './attrs.js';
+import { CUSTOM_BLOCK_HTML_POLICY, sanitizeUrl } from './html-sanitize.js';
+
+type DomAttrReader = { getAttribute?: (name: string) => string | null };
+
+function parseClassesAttr(el: DomAttrReader): string[] {
+  const raw = el.getAttribute?.('class') ?? '';
+  return raw ? raw.split(/\s+/).filter(Boolean) : [];
+}
+
+function parseWsDomAttrs(dom: unknown) {
+  const el = dom as DomAttrReader;
+  const lang = el.getAttribute?.('lang')?.trim() || null;
+  const rawDir = el.getAttribute?.('dir')?.trim().toLowerCase() || null;
+  const dir = rawDir === 'ltr' || rawDir === 'rtl' || rawDir === 'auto' ? rawDir : null;
+  const id = el.getAttribute?.('id')?.trim() || null;
+  const rawClasses = parseClassesAttr(el);
+  const dataVia = el.getAttribute?.('data-via')?.trim().toLowerCase() || null;
+  const roleAttr = el.getAttribute?.('role')?.trim().toLowerCase() || null;
+
+  let via: 'v' | 'a' | null =
+    dataVia === 'v' || dataVia === 'a'
+      ? dataVia
+      : roleAttr === 'v' || roleAttr === 'a'
+        ? roleAttr
+        : null;
+
+  if (!via && !lang) {
+    const hasV = rawClasses.includes('fwmd-v') || rawClasses.includes('v');
+    const hasA = rawClasses.includes('fwmd-a') || rawClasses.includes('a');
+    if (hasV && !hasA) via = 'v';
+    else if (hasA && !hasV) via = 'a';
+  }
+
+  const classes = rawClasses.filter(
+    (c) => c !== 'fwmd-v' && c !== 'fwmd-a' && !(via && c === via),
+  );
+
+  if (!lang && !via && !dir && !id && classes.length === 0) {
+    return false;
+  }
+  return { lang, via, dir, id, classes };
+}
 
 const tables = tableNodes({
   tableGroup: 'block',
@@ -258,7 +300,28 @@ const nodes: Record<string, NodeSpec> = {
       guid: { default: null },
       extraAttrs: { default: [] as AttrPair[] },
     },
-    parseDOM: [{ tag: 'img[src]' }],
+    parseDOM: [
+      {
+        tag: 'img[src]',
+        getAttrs(dom) {
+          const el = dom as DomAttrReader;
+          const safeSrc = sanitizeUrl(
+            el.getAttribute?.('src') ?? '',
+            'src',
+            CUSTOM_BLOCK_HTML_POLICY,
+          );
+          if (!safeSrc) return false;
+          return {
+            src: safeSrc,
+            alt: el.getAttribute?.('alt') ?? '',
+            title: el.getAttribute?.('title') || null,
+            id: el.getAttribute?.('id') || null,
+            classes: parseClassesAttr(el),
+            guid: el.getAttribute?.('data-guid') || el.getAttribute?.('guid') || null,
+          };
+        },
+      },
+    ],
     toDOM(node) {
       const domAttrs = toDomFwmdAttrs({
         id: node.attrs.id,
@@ -300,7 +363,12 @@ const marks: Record<string, MarkSpec> = {
       classes: { default: [] as string[] },
       extraAttrs: { default: [] as AttrPair[] },
     },
-    parseDOM: [{ tag: 'span[data-fwmd-ws]' }],
+    parseDOM: [
+      { tag: 'span[data-fwmd-ws]', getAttrs: parseWsDomAttrs },
+      { tag: 'span[lang]', getAttrs: parseWsDomAttrs },
+      { tag: 'span.fwmd-v', getAttrs: parseWsDomAttrs },
+      { tag: 'span.fwmd-a', getAttrs: parseWsDomAttrs },
+    ],
     toDOM(mark) {
       const domAttrs = toDomFwmdAttrs({
         lang: mark.attrs.lang,
@@ -325,7 +393,27 @@ const marks: Record<string, MarkSpec> = {
       guid: { default: null },
       extraAttrs: { default: [] as AttrPair[] },
     },
-    parseDOM: [{ tag: 'a[href]' }],
+    parseDOM: [
+      {
+        tag: 'a[href]',
+        getAttrs(dom) {
+          const el = dom as DomAttrReader;
+          const safeHref = sanitizeUrl(
+            el.getAttribute?.('href') ?? '',
+            'href',
+            CUSTOM_BLOCK_HTML_POLICY,
+          );
+          if (!safeHref) return false;
+          return {
+            href: safeHref,
+            title: el.getAttribute?.('title') || null,
+            id: el.getAttribute?.('id') || null,
+            classes: parseClassesAttr(el),
+            guid: el.getAttribute?.('data-guid') || el.getAttribute?.('guid') || null,
+          };
+        },
+      },
+    ],
     toDOM(mark) {
       const domAttrs = toDomFwmdAttrs({
         id: mark.attrs.id,

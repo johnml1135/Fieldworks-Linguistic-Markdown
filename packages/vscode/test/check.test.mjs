@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { Worker } from 'node:worker_threads';
+import { buildSync } from 'esbuild';
 import { loadTs, pkgDir } from './_load.mjs';
 
 const { FwmdCheckClient } = loadTs('src/check-client.ts');
@@ -146,4 +148,264 @@ test('stripBom removes leading UTF-8 BOM before checking front matter', async ()
   assert.ok(codes.has('fwmd.lang.no-vernacular'));
 
   client.dispose();
+});
+
+function loadDiagnosticsWithMocks(vscodeMock, WorkerCtor) {
+  const absPath = resolve(pkgDir, 'src/diagnostics.ts');
+  const res = buildSync({
+    entryPoints: [absPath],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node22',
+    packages: 'external',
+    write: false,
+  });
+  const baseReq = createRequire(absPath);
+  const customReq = (specifier) => {
+    if (specifier === 'vscode') return vscodeMock;
+    if (specifier === 'node:worker_threads') return { Worker: WorkerCtor };
+    return baseReq(specifier);
+  };
+  const mod = { exports: {} };
+  const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', res.outputFiles[0].text);
+  fn(mod.exports, customReq, mod, absPath, dirname(absPath));
+  return mod.exports;
+}
+
+function createVscodeHarness(initialDocs = []) {
+  const onOpen = [];
+  const onChange = [];
+  const onClose = [];
+  const collections = [];
+  const warnings = [];
+
+  class Range {
+    constructor(startLine, startChar, endLine, endChar) {
+      this.start = { line: startLine, character: startChar };
+      this.end = { line: endLine, character: endChar };
+    }
+  }
+
+  class Diagnostic {
+    constructor(range, message, severity) {
+      this.range = range;
+      this.message = message;
+      this.severity = severity;
+    }
+  }
+
+  const vscodeMock = {
+    Range,
+    Diagnostic,
+    languages: {
+      createDiagnosticCollection(name) {
+        const entries = new Map();
+        const deleted = [];
+        const col = {
+          name,
+          entries,
+          deleted,
+          set(uri, diags) {
+            entries.set(uri.toString(), diags);
+          },
+          delete(uri) {
+            entries.delete(uri.toString());
+            deleted.push(uri.toString());
+          },
+          dispose() {
+            entries.clear();
+          },
+        };
+        collections.push(col);
+        return col;
+      },
+    },
+    workspace: {
+      textDocuments: initialDocs,
+      onDidOpenTextDocument(fn) {
+        onOpen.push(fn);
+        return { dispose() {} };
+      },
+      onDidChangeTextDocument(fn) {
+        onChange.push(fn);
+        return { dispose() {} };
+      },
+      onDidCloseTextDocument(fn) {
+        onClose.push(fn);
+        return { dispose() {} };
+      },
+    },
+    window: {
+      showWarningMessage(msg) {
+        warnings.push(msg);
+        return Promise.resolve(undefined);
+      },
+    },
+  };
+
+  return {
+    vscodeMock,
+    collections,
+    warnings,
+    emitOpen: (doc) => onOpen.forEach((fn) => fn(doc)),
+    emitChange: (doc, contentChanges = [{ text: 'x' }]) =>
+      onChange.forEach((fn) => fn({ document: doc, contentChanges })),
+    emitClose: (doc) => onClose.forEach((fn) => fn(doc)),
+  };
+}
+
+function makeFakeDoc({ uri, languageId = 'markdown', text, version = 1, lineCount }) {
+  const lines = text.split('\n');
+  return {
+    uri: { toString: () => uri },
+    languageId,
+    version,
+    get lineCount() {
+      return lineCount ?? lines.length;
+    },
+    getText() {
+      return text;
+    },
+    setText(next, nextVersion) {
+      text = next;
+      lines.splice(0, lines.length, ...next.split('\n'));
+      if (nextVersion !== undefined) this.version = nextVersion;
+    },
+    lineAt(i) {
+      return { text: lines[i] ?? '' };
+    },
+  };
+}
+
+test('toVsCodeDiagnostic maps Diagnostic fields to VS Code Diagnostic and fwmd source', () => {
+  const harness = createVscodeHarness();
+  const { toVsCodeDiagnostic } = loadDiagnosticsWithMocks(harness.vscodeMock, class {});
+  const doc = makeFakeDoc({
+    uri: 'file:///a.fw.md',
+    text: '---\nfwmd: 1\n---\n\n[word]{lang="bad!"}',
+  });
+
+  const diag = toVsCodeDiagnostic(
+    {
+      code: 'fwmd.lang.invalid-tag',
+      severity: 'warning',
+      message: 'Bad language tag',
+      line: 5,
+      column: 14,
+      endColumn: 18,
+    },
+    doc,
+  );
+
+  assert.equal(diag.code, 'fwmd.lang.invalid-tag');
+  assert.equal(diag.source, 'fwmd');
+  assert.equal(diag.severity, 1);
+  assert.equal(diag.message, 'Bad language tag');
+  assert.deepEqual(diag.range.start, { line: 4, character: 13 });
+  assert.deepEqual(diag.range.end, { line: 4, character: 17 });
+});
+
+test('FwmdDiagnostics strips UTF-8 BOM on open, drops stale versions, and clears without marker', async () => {
+  const workers = [];
+  class FakeDiagWorker extends EventEmitter {
+    posted = [];
+    terminated = false;
+    constructor() {
+      super();
+      workers.push(this);
+    }
+    postMessage(msg) {
+      this.posted.push(msg);
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  }
+
+  const doc = makeFakeDoc({
+    uri: 'file:///bom.fw.md',
+    text: '\uFEFF---\nfwmd: 1\n---\n\n[word]{.v}\n',
+    version: 1,
+  });
+  const harness = createVscodeHarness([doc]);
+  const { FwmdDiagnostics } = loadDiagnosticsWithMocks(harness.vscodeMock, FakeDiagWorker);
+  const mgr = new FwmdDiagnostics('/ext');
+  const col = harness.collections[0];
+
+  // Open schedules a 0ms timer and sends BOM-stripped text to worker
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(workers.length, 1);
+  const req1 = workers[0].posted[0];
+  assert.equal(req1.text.startsWith('\uFEFF'), false);
+  assert.equal(req1.text.startsWith('---'), true);
+
+  // Stale response when doc.version changed before reply arrives is dropped
+  doc.version = 2;
+  workers[0].emit('message', {
+    id: req1.id,
+    ok: true,
+    diagnostics: [{ code: 'fwmd.lang.no-vernacular', severity: 'error', message: 'err', line: 5 }],
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(col.entries.has('file:///bom.fw.md'), false);
+
+  // Removing fwmd: 1 clears diagnostics immediately
+  col.set(doc.uri, [{ code: 'prev' }]);
+  doc.setText('# plain markdown\n', 3);
+  harness.emitChange(doc);
+  assert.equal(col.entries.has('file:///bom.fw.md'), false);
+
+  // Non-markdown document is ignored and cleared
+  doc.languageId = 'plaintext';
+  doc.setText('---\nfwmd: 1\n---\n', 4);
+  harness.emitOpen(doc);
+  assert.equal(workers.length, 1);
+
+  mgr.dispose();
+});
+
+test('FwmdDiagnostics debounces 400ms for normal documents and 1500ms for >5000-line documents', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const workers = [];
+  class FakeDiagWorker extends EventEmitter {
+    posted = [];
+    constructor() {
+      super();
+      workers.push(this);
+    }
+    postMessage(msg) {
+      this.posted.push(msg);
+    }
+    terminate() {}
+  }
+
+  const harness = createVscodeHarness();
+  const { FwmdDiagnostics } = loadDiagnosticsWithMocks(harness.vscodeMock, FakeDiagWorker);
+  const mgr = new FwmdDiagnostics('/ext');
+
+  const normalDoc = makeFakeDoc({
+    uri: 'file:///normal.fw.md',
+    text: '---\nfwmd: 1\n---\nhello',
+    lineCount: 4,
+  });
+  harness.emitChange(normalDoc);
+  t.mock.timers.tick(399);
+  assert.equal(workers.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(workers.length, 1);
+
+  const largeDoc = makeFakeDoc({
+    uri: 'file:///large.fw.md',
+    text: '---\nfwmd: 1\n---\nhello',
+    lineCount: 5001,
+  });
+  harness.emitChange(largeDoc);
+  t.mock.timers.tick(1499);
+  assert.equal(workers.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(workers.length, 2);
+
+  mgr.dispose();
 });

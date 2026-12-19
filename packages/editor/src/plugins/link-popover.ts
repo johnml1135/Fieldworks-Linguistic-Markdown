@@ -1,5 +1,6 @@
 import type { EditorView } from 'prosemirror-view';
 import { getActiveLinkAttrs, removeLink, setLink } from '../commands.js';
+import { createFloatingOverlay } from './floating-overlay.js';
 
 export interface LinkPopoverHandle {
   close(): void;
@@ -8,21 +9,6 @@ export interface LinkPopoverHandle {
 }
 
 const activePopovers = new WeakMap<Document, LinkPopoverHandle>();
-
-function positionPopover(
-  el: HTMLElement,
-  anchor: { left: number; bottom: number },
-  doc: Document,
-): void {
-  const win = doc.defaultView;
-  const vw = win?.innerWidth ?? 1024;
-  const vh = win?.innerHeight ?? 768;
-  const maxW = 340;
-  const left = Math.max(8, Math.min(anchor.left, vw - maxW - 8));
-  const top = Math.max(8, Math.min(anchor.bottom + 6, vh - 96));
-  el.style.left = `${left}px`;
-  el.style.top = `${top}px`;
-}
 
 export function openLinkPopover(options: {
   view: EditorView;
@@ -35,7 +21,6 @@ export function openLinkPopover(options: {
   activePopovers.get(doc)?.close();
 
   const existing = getActiveLinkAttrs(view.state);
-  let open = true;
 
   const pop = doc.createElement('div');
   pop.className = 'fwmd-link-popover';
@@ -65,21 +50,27 @@ export function openLinkPopover(options: {
     pop.appendChild(removeBtn);
   }
 
-  const cleanup = () => {
-    if (!open) return;
-    open = false;
-    doc.removeEventListener('mousedown', onDocMouseDown);
-    doc.removeEventListener('keydown', onDocKeyDown);
-    pop.remove();
-    if (activePopovers.get(doc) === handle) {
-      activePopovers.delete(doc);
-    }
-    onClose?.();
-  };
+  let handle: LinkPopoverHandle;
+  const overlay = createFloatingOverlay({
+    doc,
+    el: pop,
+    estimatedSize: { width: 340, height: 90 },
+    gap: 6,
+    removeOnClose: true,
+    onClose: (reason) => {
+      if (activePopovers.get(doc) === handle) {
+        activePopovers.delete(doc);
+      }
+      if (reason === 'escape') {
+        view.focus();
+      }
+      onClose?.();
+    },
+  });
 
   const apply = () => {
     const val = input.value.trim();
-    cleanup();
+    overlay.close('programmatic');
     if (val) {
       setLink(val)(view.state, view.dispatch, view);
     } else if (existing) {
@@ -89,7 +80,7 @@ export function openLinkPopover(options: {
   };
 
   const remove = () => {
-    cleanup();
+    overlay.close('programmatic');
     removeLink()(view.state, view.dispatch, view);
     view.focus();
   };
@@ -116,52 +107,34 @@ export function openLinkPopover(options: {
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      cleanup();
-      view.focus();
+      overlay.close('escape');
     }
   });
 
-  const onDocMouseDown = (e: MouseEvent) => {
-    const target = e.target as Node | null;
-    if (target && !pop.contains(target)) {
-      cleanup();
-    }
+  handle = {
+    close: () => overlay.close('programmatic'),
+    destroy: () => overlay.destroy(),
+    isOpen: () => overlay.isOpen(),
   };
+  activePopovers.set(doc, handle);
 
-  const onDocKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      cleanup();
-      view.focus();
-    }
-  };
-
-  doc.body.appendChild(pop);
   const anchorFromEl = anchorEl
     ? (() => {
         const r = anchorEl.getBoundingClientRect();
-        return r.width > 0 || r.height > 0 ? { left: r.left, bottom: r.bottom } : null;
+        return r.width > 0 || r.height > 0 ? r : null;
       })()
     : null;
   const anchor =
     anchorFromEl ??
-    coords ??
+    (coords ? { left: coords.left, top: coords.bottom, bottom: coords.bottom } : null) ??
     (() => {
       const c = view.coordsAtPos(view.state.selection.from);
-      return { left: c.left, bottom: c.bottom };
+      return { left: c.left, top: c.top, right: c.right, bottom: c.bottom };
     })();
-  positionPopover(pop, anchor, doc);
 
-  doc.addEventListener('mousedown', onDocMouseDown);
-  doc.addEventListener('keydown', onDocKeyDown);
-
+  overlay.open(anchor);
   input.focus();
   if (input.value) input.select();
 
-  const handle: LinkPopoverHandle = {
-    close: cleanup,
-    destroy: cleanup,
-    isOpen: () => open,
-  };
-  activePopovers.set(doc, handle);
   return handle;
 }

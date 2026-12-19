@@ -16,13 +16,30 @@ export interface ExtractedHover {
   allowedCommands: Set<string>;
 }
 
-function decodeBasicHtmlEntities(s: string): string {
-  return s.replace(/&(amp|lt|gt|quot|#39|apos);/g, (_m, k: string) => {
-    if (k === 'amp') return '&';
-    if (k === 'lt') return '<';
-    if (k === 'gt') return '>';
-    if (k === 'quot') return '"';
-    return "'";
+function decodeHtmlEntities(s: string): string {
+  return s.replace(/&(amp|lt|gt|quot|apos|colon|#\d+|#x[0-9a-f]+);/gi, (match, entity: string) => {
+    const lower = entity.toLowerCase();
+    if (lower === 'amp') return '&';
+    if (lower === 'lt') return '<';
+    if (lower === 'gt') return '>';
+    if (lower === 'quot') return '"';
+    if (lower === 'apos') return "'";
+    if (lower === 'colon') return ':';
+    if (lower.startsWith('#x') || lower.startsWith('#')) {
+      const code = lower.startsWith('#x')
+        ? Number.parseInt(lower.slice(2), 16)
+        : Number.parseInt(lower.slice(1), 10);
+      if (
+        Number.isFinite(code) &&
+        code > 0 &&
+        code <= 0x10ffff &&
+        !(code >= 0xd800 && code <= 0xdfff)
+      ) {
+        return String.fromCodePoint(code);
+      }
+      return match;
+    }
+    return match;
   });
 }
 
@@ -34,35 +51,51 @@ function escapeHtml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
+const HREF_ATTR_RE = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+const MD_LINK_RE = /\[([^\]]*)\]\(\s*([^\s)]+)(?:\s+[^)]*)?\s*\)/g;
+
+function normalizeCommandUri(rawValue: string): string | null {
+  const uri = decodeHtmlEntities(rawValue).trim();
+  return uri.toLowerCase().startsWith('command:') ? uri : null;
+}
+
 function extractCommandUris(
   text: string,
   enabledCommands: readonly string[] | null,
   out: Set<string>,
 ): void {
-  const patterns = [
-    /href\s*=\s*"(command:[^"]+)"/gi,
-    /href\s*=\s*'(command:[^']+)'/gi,
-    /\]\(\s*(command:[^)\s]+)\s*\)/gi,
-  ];
-  for (const re of patterns) {
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(text)) !== null) {
-      const uri = decodeBasicHtmlEntities(m[1].trim());
-      if (!uri.toLowerCase().startsWith('command:')) continue;
-      if (enabledCommands) {
-        const cmdId = uri.slice('command:'.length).split(/[?#]/)[0].replace(/^\//, '');
-        if (!enabledCommands.includes(cmdId)) continue;
-      }
-      out.add(uri);
+  const addIfAllowed = (rawValue: string) => {
+    const uri = normalizeCommandUri(rawValue);
+    if (!uri) return;
+    if (enabledCommands) {
+      const cmdId = uri.slice('command:'.length).split(/[?#]/)[0].replace(/^\//, '');
+      if (!enabledCommands.includes(cmdId)) return;
     }
+    out.add(uri);
+  };
+
+  HREF_ATTR_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = HREF_ATTR_RE.exec(text)) !== null) {
+    const rawValue = m[1] ?? m[2] ?? m[3] ?? '';
+    addIfAllowed(rawValue);
+  }
+
+  MD_LINK_RE.lastIndex = 0;
+  while ((m = MD_LINK_RE.exec(text)) !== null) {
+    addIfAllowed(m[2] ?? '');
   }
 }
 
 function stripCommandLinks(text: string): string {
   return text
-    .replace(/href\s*=\s*"command:[^"]*"/gi, '')
-    .replace(/href\s*=\s*'command:[^']*'/gi, '')
-    .replace(/\[([^\]]+)\]\(\s*command:[^)\s]+\s*\)/gi, '$1');
+    .replace(HREF_ATTR_RE, (full, dq?: string, sq?: string, uq?: string) => {
+      const rawValue = dq ?? sq ?? uq ?? '';
+      return normalizeCommandUri(rawValue) ? '' : full;
+    })
+    .replace(MD_LINK_RE, (full, label: string, rawTarget: string) =>
+      normalizeCommandUri(rawTarget) ? label : full,
+    );
 }
 
 export function extractHoverInfo(

@@ -12,6 +12,13 @@ export {
 } from './highlighted-textarea.js';
 export { renderHoverContent } from './hover-sanitize.js';
 export {
+  CUSTOM_BLOCK_HTML_POLICY,
+  HOVER_HTML_POLICY,
+  renderSanitizedHtml,
+  sanitizeHtmlToFragment,
+  type HtmlSanitizePolicy,
+} from './html-sanitize.js';
+export {
   isValidBcp47Tag,
   morphsOfToken,
   parseGlossTiers,

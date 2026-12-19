@@ -1,35 +1,29 @@
-import { parseFrontMatter } from 'markdown-it-fwmd/ws';
 import type { Node as PmNode } from 'prosemirror-model';
 import type { EditorView, NodeView } from 'prosemirror-view';
-import { highlightYaml } from '../highlight.js';
 import {
-  createHighlightedTextarea,
-  type HighlightedTextareaHandle,
-} from '../highlighted-textarea.js';
+  createFrontMatterPanel,
+  type FrontMatterPanelHandle,
+} from '../front-matter-panel.js';
 
 export class FrontMatterNodeView implements NodeView {
   readonly dom: HTMLElement;
-  private readonly summaryEl: HTMLSpanElement;
   private readonly toggleBtn: HTMLButtonElement;
   private readonly editorWrap: HTMLDivElement;
-  private readonly textareaHandle: HighlightedTextareaHandle;
-  private readonly textarea: HTMLTextAreaElement;
+  private readonly panel: FrontMatterPanelHandle;
 
   private node: PmNode;
   private expanded = false;
-  private lastCommittedRaw: string;
   private lastEditable: boolean;
   private unsubscribeEditable?: () => void;
 
   constructor(
     node: PmNode,
-    private readonly view: EditorView,
-    private readonly getPos: () => number | undefined,
+    view: EditorView,
+    getPos: () => number | undefined,
     private readonly isEditable: () => boolean,
     subscribeEditable?: (cb: () => void) => () => void,
   ) {
     this.node = node;
-    this.lastCommittedRaw = String(node.attrs.raw || '');
     this.lastEditable = isEditable();
     this.unsubscribeEditable = subscribeEditable?.(() => {
       if (this.isEditable() !== this.lastEditable) {
@@ -42,74 +36,41 @@ export class FrontMatterNodeView implements NodeView {
     this.dom.className = 'fwmd-fm-card fwmd-frontmatter';
     this.dom.setAttribute('data-fwmd-front-matter', 'true');
 
-    const strip = doc.createElement('div');
-    strip.className = 'fwmd-fm-strip';
-    strip.addEventListener('click', () => {
-      this.expanded = !this.expanded;
-      this.syncExpanded();
-    });
-
-    const badge = doc.createElement('span');
-    badge.className = 'fwmd-fm-badge';
-    badge.textContent = 'FWMD';
-
-    this.summaryEl = doc.createElement('span');
-    this.summaryEl.className = 'fwmd-fm-summary';
-
     this.toggleBtn = doc.createElement('button');
     this.toggleBtn.type = 'button';
     this.toggleBtn.className = 'fwmd-fm-toggle';
-
-    strip.appendChild(badge);
-    strip.appendChild(this.summaryEl);
-    strip.appendChild(this.toggleBtn);
 
     this.editorWrap = doc.createElement('div');
     this.editorWrap.className = 'fwmd-fm-editor';
     this.editorWrap.hidden = true;
 
-    this.textareaHandle = createHighlightedTextarea({
+    this.panel = createFrontMatterPanel({
       doc,
-      className: 'fwmd-fm-textarea',
-      readOnly: !this.lastEditable,
-      autoResize: true,
-      minRows: 4,
-      highlight: highlightYaml,
-      onInput: (val) => {
-        const pos = this.getPos();
-        if (pos === undefined || val === this.node.attrs.raw) return;
-        this.lastCommittedRaw = val;
-        this.renderSummary(val);
-        this.view.dispatch(
-          this.view.state.tr.setNodeMarkup(pos, undefined, {
-            ...this.node.attrs,
-            raw: val,
-          }),
-        );
+      view,
+      isEditable,
+      headerClassName: 'fwmd-fm-strip',
+      summaryClassName: 'fwmd-fm-summary',
+      textareaClassName: 'fwmd-fm-textarea',
+      getPos,
+      headerTrailingEl: this.toggleBtn,
+      onHeaderClick: () => {
+        this.expanded = !this.expanded;
+        this.syncExpanded();
       },
     });
-    this.textareaHandle.setValue(this.lastCommittedRaw);
-    this.textarea = this.textareaHandle.textarea;
+    this.panel.sync(String(node.attrs.raw || ''));
 
-    this.editorWrap.appendChild(this.textareaHandle.wrapper);
-    this.dom.appendChild(strip);
+    this.editorWrap.appendChild(this.panel.textareaWrapper);
+    this.dom.appendChild(this.panel.headerEl);
     this.dom.appendChild(this.editorWrap);
 
-    this.renderSummary(this.lastCommittedRaw);
     this.syncExpanded();
-  }
-
-  private renderSummary(raw: string): void {
-    const meta = parseFrontMatter(raw).frontMatter;
-    const v = meta && typeof meta['vernacular'] === 'string' && meta['vernacular'] ? meta['vernacular'] : '—';
-    const a = meta && typeof meta['analysis'] === 'string' && meta['analysis'] ? meta['analysis'] : '—';
-    this.summaryEl.textContent = ` · Vernacular: ${v} · Analysis: ${a}`;
   }
 
   private syncExpanded(): void {
     const editable = this.isEditable();
     this.lastEditable = editable;
-    this.textarea.readOnly = !editable;
+    this.panel.setReadOnly(!editable);
     this.editorWrap.hidden = !this.expanded;
     this.dom.classList.toggle('is-expanded', this.expanded);
     const label = editable ? 'Edit metadata' : 'View metadata';
@@ -119,12 +80,7 @@ export class FrontMatterNodeView implements NodeView {
   update(node: PmNode): boolean {
     if (node.type !== this.node.type) return false;
     this.node = node;
-    const nextRaw = String(node.attrs.raw || '');
-    if (nextRaw !== this.lastCommittedRaw) {
-      this.lastCommittedRaw = nextRaw;
-      this.textareaHandle.setValue(nextRaw);
-      this.renderSummary(nextRaw);
-    }
+    this.panel.sync(String(node.attrs.raw || ''));
     if (this.isEditable() !== this.lastEditable) {
       this.syncExpanded();
     }
@@ -148,7 +104,7 @@ export class FrontMatterNodeView implements NodeView {
   }
 
   destroy(): void {
-    this.textareaHandle.destroy();
+    this.panel.destroy();
     this.unsubscribeEditable?.();
     this.unsubscribeEditable = undefined;
   }

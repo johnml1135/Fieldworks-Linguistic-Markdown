@@ -12,6 +12,7 @@ import { renderHoverContent } from '../hover-sanitize.js';
 import type { TextChange } from '../serialize.js';
 import type { SourceMap } from '../source-map.js';
 import { createWsResolver, type WsResolver } from '../ws-resolve.js';
+import { createFloatingOverlay, type FloatingOverlayHandle } from './floating-overlay.js';
 import { setWritingSystemsMeta, wsDecorationsPluginKey } from './ws-decorations.js';
 
 export interface DiagnosticsState {
@@ -347,32 +348,6 @@ export interface DiagnosticsPluginOptions {
   applyEdits?: (edits: TextChange[]) => void;
 }
 
-function positionTooltip(el: HTMLElement, x: number, y: number, doc: Document): void {
-  const win = doc.defaultView;
-  const vw = win?.innerWidth ?? 1024;
-  const vh = win?.innerHeight ?? 768;
-  el.style.left = '0px';
-  el.style.top = '0px';
-  el.hidden = false;
-  const w = Math.max(120, el.offsetWidth || 280);
-  const h = Math.max(24, el.offsetHeight || 80);
-  const left = Math.max(8, Math.min(x, vw - w - 8));
-  let top = y + 8;
-  if (top + h > vh - 8) {
-    top = Math.max(8, y - h - 8);
-  }
-  el.style.left = `${left}px`;
-  el.style.top = `${top}px`;
-}
-
-function positionFloating(el: HTMLElement, x: number, y: number, doc: Document): void {
-  const win = doc.defaultView;
-  const vw = win?.innerWidth ?? 1024;
-  const vh = win?.innerHeight ?? 768;
-  el.style.left = `${Math.max(8, Math.min(x, vw - 280))}px`;
-  el.style.top = `${Math.max(8, Math.min(y + 16, vh - 160))}px`;
-}
-
 export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugin<DiagnosticsState> {
   return new Plugin<DiagnosticsState>({
     key: diagnosticsPluginKey,
@@ -462,6 +437,8 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
       let actionSeq = 0;
       let tooltipEl: HTMLDivElement | null = null;
       let popoverEl: HTMLDivElement | null = null;
+      let tooltipOverlay: FloatingOverlayHandle | null = null;
+      let popoverOverlay: FloatingOverlayHandle | null = null;
 
       const clearLeaveTimer = () => {
         if (leaveTimer !== null) {
@@ -470,7 +447,7 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
         }
       };
 
-      const hideTooltip = () => {
+      const clearHoverState = () => {
         if (hoverTimer !== null) {
           clearTimeout(hoverTimer);
           hoverTimer = null;
@@ -478,7 +455,11 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
         clearLeaveTimer();
         tooltipHovered = false;
         hoverSeq++;
-        if (tooltipEl) tooltipEl.hidden = true;
+      };
+
+      const hideTooltip = () => {
+        clearHoverState();
+        tooltipOverlay?.close('programmatic');
       };
 
       const scheduleHideTooltip = () => {
@@ -491,12 +472,11 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
         }, 180);
       };
 
-      const ensureTooltip = (): HTMLDivElement => {
-        if (!tooltipEl) {
+      const ensureTooltip = (): { el: HTMLDivElement; overlay: FloatingOverlayHandle } => {
+        if (!tooltipEl || !tooltipOverlay) {
           tooltipEl = doc.createElement('div');
           tooltipEl.className = 'fwmd-tooltip';
           tooltipEl.setAttribute('role', 'tooltip');
-          tooltipEl.hidden = true;
           tooltipEl.addEventListener('mouseenter', () => {
             tooltipHovered = true;
             clearLeaveTimer();
@@ -508,24 +488,44 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
             scheduleHideTooltip();
           });
           doc.body.appendChild(tooltipEl);
+          tooltipOverlay = createFloatingOverlay({
+            doc,
+            el: tooltipEl,
+            estimatedSize: { width: 280, height: 80 },
+            gap: 8,
+            measureElement: true,
+            blurTargets: [editorView.dom],
+            onClose: () => {
+              clearHoverState();
+            },
+          });
         }
-        return tooltipEl;
+        return { el: tooltipEl, overlay: tooltipOverlay };
       };
 
-      const ensurePopover = (): HTMLDivElement => {
-        if (!popoverEl) {
+      const ensurePopover = (): { el: HTMLDivElement; overlay: FloatingOverlayHandle } => {
+        if (!popoverEl || !popoverOverlay) {
           popoverEl = doc.createElement('div');
           popoverEl.className = 'fwmd-quickfix-popover';
           popoverEl.setAttribute('role', 'menu');
-          popoverEl.hidden = true;
           doc.body.appendChild(popoverEl);
+          popoverOverlay = createFloatingOverlay({
+            doc,
+            el: popoverEl,
+            estimatedSize: { width: 272, height: 152 },
+            gap: 16,
+            blurTargets: [editorView.dom],
+            onClose: () => {
+              actionSeq++;
+            },
+          });
         }
-        return popoverEl;
+        return { el: popoverEl, overlay: popoverOverlay };
       };
 
       const hidePopover = () => {
         actionSeq++;
-        if (popoverEl) popoverEl.hidden = true;
+        popoverOverlay?.close('programmatic');
       };
 
       const openQuickFix = async (pmFrom: number, pmTo: number, coords?: { x: number; y: number }) => {
@@ -544,7 +544,7 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
         }
         if (seq !== actionSeq) return;
 
-        const pop = ensurePopover();
+        const { el: pop, overlay } = ensurePopover();
         pop.textContent = '';
         if (!actions || actions.length === 0) {
           const empty = doc.createElement('div');
@@ -569,12 +569,13 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
           }
         }
 
-        const anchor = coords ?? (() => {
-          const c = editorView.coordsAtPos(pmFrom);
-          return { x: c.left, y: c.bottom };
-        })();
-        positionFloating(pop, anchor.x, anchor.y, doc);
-        pop.hidden = false;
+        const anchor = coords
+          ? { left: coords.x, top: coords.y, right: coords.x, bottom: coords.y }
+          : (() => {
+              const c = editorView.coordsAtPos(pmFrom);
+              return { left: c.left, top: c.top, right: c.right, bottom: c.bottom };
+            })();
+        overlay.open(anchor);
       };
 
       const onMouseMove = (e: MouseEvent) => {
@@ -589,7 +590,7 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
           const seq = ++hoverSeq;
           const hit = editorView.posAtCoords({ left: clientX, top: clientY });
           if (!hit) {
-            if (tooltipEl) tooltipEl.hidden = true;
+            tooltipOverlay?.close('programmatic');
             return;
           }
 
@@ -608,11 +609,11 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
           if (seq !== hoverSeq || tooltipHovered) return;
 
           if (diags.length === 0 && !hoverInfo?.contents) {
-            if (tooltipEl) tooltipEl.hidden = true;
+            tooltipOverlay?.close('programmatic');
             return;
           }
 
-          const tip = ensureTooltip();
+          const { el: tip, overlay } = ensureTooltip();
           tip.textContent = '';
 
           for (const entry of diags) {
@@ -660,7 +661,7 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
             tip.appendChild(fixBtn);
           }
 
-          positionTooltip(tip, clientX, clientY, doc);
+          overlay.open({ left: clientX, top: clientY, right: clientX, bottom: clientY });
         }, 250);
       };
 
@@ -674,40 +675,8 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
         scheduleHideTooltip();
       };
 
-      const onKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape') {
-          hideTooltip();
-          hidePopover();
-        }
-      };
-
-      const onDocMouseDown = (e: MouseEvent) => {
-        const target = e.target as Node | null;
-        if (popoverEl && !popoverEl.hidden && target && !popoverEl.contains(target)) {
-          hidePopover();
-        }
-        if (tooltipEl && !tooltipEl.hidden && target && !tooltipEl.contains(target)) {
-          hideTooltip();
-        }
-      };
-
-      const onBlur = () => {
-        hideTooltip();
-        hidePopover();
-      };
-
-      const onScroll = () => {
-        hideTooltip();
-        hidePopover();
-      };
-
-      const win = doc.defaultView;
       editorView.dom.addEventListener('mousemove', onMouseMove);
       editorView.dom.addEventListener('mouseleave', onMouseLeave);
-      editorView.dom.addEventListener('blur', onBlur);
-      doc.addEventListener('keydown', onKeyDown);
-      doc.addEventListener('mousedown', onDocMouseDown);
-      win?.addEventListener('scroll', onScroll, true);
 
       quickFixHandlers.set(editorView, () => {
         const { from, to } = editorView.state.selection;
@@ -724,12 +693,10 @@ export function diagnosticsPlugin(options: DiagnosticsPluginOptions = {}): Plugi
           hidePopover();
           editorView.dom.removeEventListener('mousemove', onMouseMove);
           editorView.dom.removeEventListener('mouseleave', onMouseLeave);
-          editorView.dom.removeEventListener('blur', onBlur);
-          doc.removeEventListener('keydown', onKeyDown);
-          doc.removeEventListener('mousedown', onDocMouseDown);
-          win?.removeEventListener('scroll', onScroll, true);
-          tooltipEl?.remove();
-          popoverEl?.remove();
+          tooltipOverlay?.destroy();
+          popoverOverlay?.destroy();
+          tooltipOverlay = null;
+          popoverOverlay = null;
           tooltipEl = null;
           popoverEl = null;
         },

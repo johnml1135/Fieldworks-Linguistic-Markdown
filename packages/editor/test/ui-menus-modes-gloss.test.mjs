@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { TextSelection } from 'prosemirror-state';
+import { Selection, TextSelection } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import {
+  buildMenuActions,
   createFwmdEditorState,
+  formatShortcut,
   isSlashMenuOpen,
   parseFwmd,
   slashMenuPluginKey,
@@ -1265,5 +1267,325 @@ test('lifecycle: repeated 3x mount + open menus/tooltips/popovers/Current/Source
       t.mock.timers.reset();
       h?.destroy();
     }
+  }
+});
+
+// ============================================================================
+// 6. Round 3: ws-picker validation, current-source lock & multi-block, FloatingOverlay & MenuAction
+// ============================================================================
+
+test('ws-picker: invalid BCP 47 tags show error & keep doc unchanged, valid tag clears error & applies', () => {
+  const src = [
+    '---',
+    'fwmd: 1',
+    'vernacular: seh',
+    'analysis: en',
+    '---',
+    '',
+    'Say hello world.',
+  ].join('\n');
+
+  const h = mountTestEditor(src);
+  try {
+    h.selectText('hello');
+    h.clickToolbar('Language writing system');
+
+    const dropdown = h.document.querySelector('.fwmd-dropdown');
+    assert.ok(dropdown);
+    assert.equal(dropdown.hidden, false);
+
+    const input = dropdown.querySelector('.fwmd-ws-tag-input');
+    const applyBtn = dropdown.querySelector('.fwmd-ws-tag-apply');
+    const errorEl = dropdown.querySelector('.fwmd-ws-picker-error');
+    assert.ok(input);
+    assert.ok(applyBtn);
+    assert.ok(errorEl);
+    assert.equal(errorEl.hidden, true);
+
+    const beforeText = h.editor.getText();
+    const beforeChanges = h.changes.length;
+
+    const invalidCases = [
+      { tag: '123', via: 'click' },
+      { tag: 'en--bad', via: 'enter' },
+      { tag: 'foo bar', via: 'click' },
+      { tag: '', via: 'enter' },
+    ];
+
+    for (const { tag, via } of invalidCases) {
+      h.typeIn(input, tag);
+      assert.equal(errorEl.hidden, true, `Typing "${tag}" should clear any prior error`);
+      if (via === 'click') {
+        h.clickButton(applyBtn);
+      } else {
+        h.pressKey(input, 'Enter');
+      }
+      assert.equal(errorEl.hidden, false, `Expected error visible for invalid tag "${tag}"`);
+      assert.ok(errorEl.textContent.trim().length > 0, `Expected non-empty error for "${tag}"`);
+      assert.equal(input.getAttribute('aria-invalid'), 'true');
+      assert.equal(dropdown.hidden, false, `Dropdown should stay open on invalid tag "${tag}"`);
+      assert.equal(h.editor.getText(), beforeText);
+      assert.equal(h.changes.length, beforeChanges);
+    }
+
+    // Typing valid tag clears error immediately, then Apply creates [hello]{lang=ar-Arab}
+    h.typeIn(input, 'ar-Arab');
+    assert.equal(errorEl.hidden, true);
+    assert.equal(errorEl.textContent, '');
+    assert.equal(input.getAttribute('aria-invalid'), null);
+    h.clickButton(applyBtn);
+
+    assert.equal(dropdown.hidden, true);
+    assert.ok(h.editor.getText().includes('[hello]{lang=ar-Arab}'));
+    h.assertValidMarkdown('ws-picker ar-Arab');
+
+    // Also validate simple tag 'ta' via Enter after an invalid error
+    h.selectText('world');
+    h.clickToolbar('Language writing system');
+    const input2 = dropdown.querySelector('.fwmd-ws-tag-input');
+    const errorEl2 = dropdown.querySelector('.fwmd-ws-picker-error');
+    h.typeIn(input2, '123');
+    h.pressKey(input2, 'Enter');
+    assert.equal(errorEl2.hidden, false);
+
+    h.typeIn(input2, 'ta');
+    assert.equal(errorEl2.hidden, true);
+    h.pressKey(input2, 'Enter');
+    assert.equal(dropdown.hidden, true);
+    assert.ok(h.editor.getText().includes('[world]{lang=ta}'));
+    h.assertValidMarkdown('ws-picker ta');
+    assert.deepEqual(h.uncaughtErrors, []);
+  } finally {
+    h.destroy();
+  }
+});
+
+test('current-source: invalid edit locks on paragraph 1 with error & text preserved, then recovers; multi-block conversion', () => {
+  const hLock = mountTestEditor('First paragraph.\n\nSecond paragraph.');
+  try {
+    hLock.setCursorAt('First', 2);
+    hLock.clickMode('Current');
+    assert.equal(hLock.editor.getMode(), 'current');
+
+    const curTa = () => hLock.container.querySelector('.fwmd-current-source-input');
+    const curErr = () => hLock.container.querySelector('.fwmd-current-source-error');
+    const getParagraph = (needle) =>
+      [...hLock.pmEl().querySelectorAll('p')].find((p) => p.textContent.includes(needle));
+
+    const assertLockedOnParagraph1 = (expectedText) => {
+      assert.equal(hLock.editor.getMode(), 'current');
+      assert.equal(curErr().hidden, false);
+      assert.ok(curErr().textContent.trim().length > 0);
+      assert.equal(curTa().value, expectedText);
+      assert.equal(getParagraph('First paragraph').classList.contains('fwmd-current-source-hidden'), true);
+      assert.equal(getParagraph('Second paragraph').classList.contains('fwmd-current-source-hidden'), false);
+    };
+
+    // 1. Empty invalid edit -> blur & mousedown on paragraph 2 stay locked on paragraph 1 with text preserved
+    hLock.typeIn(curTa(), '');
+    curTa().dispatchEvent(new hLock.window.FocusEvent('blur', { bubbles: false }));
+    hLock.flushRaf();
+    assertLockedOnParagraph1('');
+
+    const mdEmpty = new hLock.window.MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    getParagraph('Second paragraph').dispatchEvent(mdEmpty);
+    hLock.flushRaf();
+    assert.equal(mdEmpty.defaultPrevented, true);
+    assertLockedOnParagraph1('');
+    assert.equal(hLock.editor.getText(), 'First paragraph.\n\nSecond paragraph.');
+    assert.equal(curTa().value, '');
+
+    // 2. Merge conflict invalid edit -> blur & mousedown on paragraph 2 stay locked with edited text preserved
+    const conflictText = '<<<<<<< HEAD\na\n=======\nb\n>>>>>>> c';
+    hLock.typeIn(curTa(), conflictText);
+    curTa().dispatchEvent(new hLock.window.FocusEvent('blur', { bubbles: false }));
+    hLock.flushRaf();
+    assertLockedOnParagraph1(conflictText);
+
+    const mdConflict = new hLock.window.MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    getParagraph('Second paragraph').dispatchEvent(mdConflict);
+    hLock.flushRaf();
+    assert.equal(mdConflict.defaultPrevented, true);
+    assertLockedOnParagraph1(conflictText);
+
+    // 3. Fix text and exit cleanly to Rich
+    hLock.typeIn(curTa(), 'Fixed first paragraph.');
+    hLock.clickMode('Rich');
+    assert.equal(hLock.editor.getMode(), 'rich');
+    assert.equal(hLock.editor.getText(), 'Fixed first paragraph.\n\nSecond paragraph.');
+    hLock.assertValidMarkdown('current invalid lock recovery');
+    assert.deepEqual(hLock.uncaughtErrors, []);
+  } finally {
+    hLock.destroy();
+  }
+
+  // Multi-block conversion: 1 paragraph -> heading + gloss_block + paragraph
+  const hMulti = mountTestEditor('Single paragraph.');
+  try {
+    hMulti.clickMode('Current');
+    const curTa = hMulti.container.querySelector('.fwmd-current-source-input');
+    const multiMd = [
+      '### New Heading',
+      '',
+      '```{.gloss}',
+      '\\tx  a',
+      '\\mb  a',
+      '\\ge  b',
+      '```',
+      '',
+      'After paragraph.',
+    ].join('\n');
+    hMulti.typeIn(curTa, multiMd);
+    hMulti.clickMode('Rich');
+
+    assert.equal(hMulti.editor.getMode(), 'rich');
+    assert.equal(hMulti.pmEl().children.length, 3);
+    assert.equal(hMulti.pmEl().querySelector('h3')?.textContent, 'New Heading');
+    const glossEl = hMulti.pmEl().querySelector('.fwmd-gloss');
+    assert.ok(glossEl);
+    assert.equal(glossEl.querySelector('.fwmd-flex-tx .fwmd-flex-cell-input')?.textContent, 'a');
+    assert.equal(glossEl.querySelector('.fwmd-flex-mb .fwmd-flex-cell-input')?.textContent, 'a');
+    assert.equal(glossEl.querySelector('.fwmd-flex-ge .fwmd-flex-cell-input')?.textContent, 'b');
+    assert.equal(hMulti.pmEl().querySelector('p')?.textContent, 'After paragraph.');
+
+    const { md } = hMulti.assertValidMarkdown('current multi-block');
+    assert.ok(md.includes('### New Heading'));
+    assert.ok(md.includes('\\tx  a'));
+    assert.ok(md.includes('\\mb  a'));
+    assert.ok(md.includes('\\ge  b'));
+    assert.ok(md.includes('After paragraph.'));
+    assert.deepEqual(hMulti.uncaughtErrors, []);
+  } finally {
+    hMulti.destroy();
+  }
+});
+
+test('floating-overlay & menu-actions: toolbar dropdowns match buildMenuActions, dismiss on Escape/outside/blur/scroll, zero leaks', () => {
+  const src = [
+    '---',
+    'fwmd: 1',
+    'vernacular: seh',
+    'analysis: en',
+    'writing-systems:',
+    '  ar:',
+    '    name: Arabic',
+    '---',
+    '',
+    '## Heading Two',
+    '',
+    'Plain paragraph.',
+    '',
+    '> Quoted line.',
+    '',
+    '| A | B |',
+    '| --- | --- |',
+    '| C1 | C2 |',
+  ].join('\n');
+
+  const h = mountTestEditor(src);
+  try {
+    const dropdown = h.document.querySelector('.fwmd-dropdown');
+    assert.ok(dropdown);
+
+    const getExpectedActions = (group, needle) => {
+      const md = h.editor.getText();
+      const parsed = parseFwmd(md);
+      assert.equal(parsed.ok, true);
+      let state = createFwmdEditorState(parsed.doc);
+      const mdPos = md.indexOf(needle) + 1;
+      const pmRange = parsed.sourceMap.mdRangeToPm(mdPos, mdPos);
+      state = state.apply(
+        state.tr.setSelection(Selection.near(state.doc.resolve(pmRange.from))),
+      );
+      return buildMenuActions({
+        state,
+        dispatch: () => {},
+        mode: 'rich',
+        setMode: () => {},
+        toggleFormatRow: () => {},
+        toggleMetaDrawer: () => {},
+      }).filter((a) => a.menuGroup === group && a.enabled !== false);
+    };
+
+    const verifyDropdownMatches = (toolbarAriaLabel, group, needle) => {
+      h.setCursorAt(needle, 1);
+      h.clickToolbar(toolbarAriaLabel);
+      assert.equal(dropdown.hidden, false, `${toolbarAriaLabel} dropdown should open`);
+
+      const expected = getExpectedActions(group, needle);
+      const items = [...dropdown.querySelectorAll('.fwmd-dropdown-item')];
+      assert.equal(items.length, expected.length, `${toolbarAriaLabel} (${needle}) item count`);
+
+      for (let i = 0; i < expected.length; i++) {
+        const exp = expected[i];
+        const el = items[i];
+        const labelText = el.children[0]?.textContent;
+        const shortcutText = el.querySelector('.fwmd-dropdown-meta')?.textContent;
+        assert.equal(labelText, exp.title);
+        assert.equal(shortcutText, exp.shortcut ? formatShortcut(exp.shortcut) : undefined);
+        assert.equal(
+          el.classList.contains('is-active'),
+          Boolean(exp.active),
+          `Active state mismatch for "${exp.title}" at "${needle}"`,
+        );
+      }
+
+      // Close via Escape before next check
+      h.pressKey(h.document.body, 'Escape');
+      assert.equal(dropdown.hidden, true);
+    };
+
+    verifyDropdownMatches('Block type', 'block', 'Plain paragraph');
+    verifyDropdownMatches('Block type', 'block', 'Heading Two');
+    verifyDropdownMatches('Block type', 'block', 'Quoted line');
+    verifyDropdownMatches('Table', 'table', 'Plain paragraph');
+    verifyDropdownMatches('Table', 'table', 'C1');
+    verifyDropdownMatches('Section', 'section', 'Plain paragraph');
+
+    // FloatingOverlay dismissal triggers & clean re-open
+    // 1. Escape
+    h.clickToolbar('Block type');
+    assert.equal(dropdown.hidden, false);
+    h.pressKey(h.document.body, 'Escape');
+    assert.equal(dropdown.hidden, true);
+
+    // 2. Outside mousedown
+    h.clickToolbar('Block type');
+    assert.equal(dropdown.hidden, false);
+    h.pmEl().dispatchEvent(new h.window.MouseEvent('mousedown', { bubbles: true }));
+    h.flushRaf();
+    assert.equal(dropdown.hidden, true);
+
+    // 3. window blur
+    h.clickToolbar('Table');
+    assert.equal(dropdown.hidden, false);
+    h.window.dispatchEvent(new h.window.FocusEvent('blur'));
+    h.flushRaf();
+    assert.equal(dropdown.hidden, true);
+
+    // 4. scroll (capture on non-bubbling child)
+    h.clickToolbar('Section');
+    assert.equal(dropdown.hidden, false);
+    h.pmEl().dispatchEvent(new h.window.Event('scroll', { bubbles: false }));
+    h.flushRaf();
+    assert.equal(dropdown.hidden, true);
+
+    // Re-open while destroying -> zero floating DOM nodes & listeners detached
+    h.clickToolbar('Section');
+    assert.equal(dropdown.hidden, false);
+    h.editor.destroy();
+    h.flushRaf();
+
+    h.assertNoLeftoverFloating('floating-overlay destroy');
+    assert.equal(h.document.body.querySelectorAll('.fwmd-menu-search-popover').length, 0);
+
+    // Post-destroy events must not throw
+    h.pressKey(h.document.body, 'Escape');
+    h.document.body.dispatchEvent(new h.window.MouseEvent('mousedown', { bubbles: true }));
+    h.window.dispatchEvent(new h.window.FocusEvent('blur'));
+    h.document.body.dispatchEvent(new h.window.Event('scroll', { bubbles: false }));
+    assert.deepEqual(h.uncaughtErrors, []);
+  } finally {
+    h.destroy();
   }
 });

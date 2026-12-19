@@ -1,4 +1,5 @@
 import type { EditorView } from 'prosemirror-view';
+import { createFloatingOverlay } from './floating-overlay.js';
 import {
   buildMenuActions,
   filterMenuActions,
@@ -26,7 +27,6 @@ export function createMenuSearchController(options: {
   pop.className = 'fwmd-menu-search-popover';
   pop.setAttribute('role', 'dialog');
   pop.setAttribute('aria-label', 'Search menus');
-  pop.hidden = true;
 
   const input = doc.createElement('input');
   input.type = 'text';
@@ -42,23 +42,26 @@ export function createMenuSearchController(options: {
   pop.appendChild(list);
   doc.body.appendChild(pop);
 
-  let openState = false;
   let selectedIndex = 0;
   let filtered: MenuAction[] = [];
 
-  const close = (restoreFocus = false) => {
-    if (!openState) return;
-    openState = false;
-    pop.hidden = true;
-    if (restoreFocus) {
-      view.focus();
-    }
-  };
+  const overlay = createFloatingOverlay({
+    doc,
+    el: pop,
+    estimatedSize: { width: 340, height: 320 },
+    gap: 4,
+    ignoredOutsideEls: () => [getDefaultAnchor?.()],
+    onClose: (reason) => {
+      if (reason === 'escape') {
+        view.focus();
+      }
+    },
+  });
 
   const runSelected = () => {
     const chosen = filtered[selectedIndex] ?? filtered[0];
     if (!chosen) return;
-    close(false);
+    overlay.close('programmatic');
     const prevActive = doc.activeElement;
     chosen.run();
     const nextActive = doc.activeElement;
@@ -135,30 +138,21 @@ export function createMenuSearchController(options: {
     });
   };
 
-  const positionPopover = (anchorEl?: HTMLElement | null) => {
-    const win = doc.defaultView;
-    const vw = win?.innerWidth ?? 1024;
-    const vh = win?.innerHeight ?? 768;
-    const rect = anchorEl?.getBoundingClientRect() ?? view.dom.getBoundingClientRect();
-    const estW = 340;
-    const estH = 320;
-    const left = Math.max(8, Math.min(rect.left, vw - estW - 8));
-    const top = Math.max(8, Math.min((anchorEl ? rect.bottom : rect.top) + 4, vh - estH - 8));
-    pop.style.left = `${left}px`;
-    pop.style.top = `${top}px`;
-  };
-
   const open = (anchorEl?: HTMLElement) => {
-    if (openState) {
-      close(true);
+    if (overlay.isOpen()) {
+      overlay.close('programmatic');
+      view.focus();
       return;
     }
-    openState = true;
     input.value = '';
     selectedIndex = 0;
     renderList();
-    positionPopover(anchorEl ?? getDefaultAnchor?.() ?? null);
-    pop.hidden = false;
+    overlay.open(() => {
+      const target = anchorEl ?? getDefaultAnchor?.();
+      if (target) return target;
+      const r = view.dom.getBoundingClientRect();
+      return { left: r.left, top: r.top, bottom: r.top };
+    });
     input.focus();
   };
 
@@ -171,7 +165,7 @@ export function createMenuSearchController(options: {
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      close(true);
+      overlay.close('escape');
       return;
     }
     if (e.key === 'ArrowDown') {
@@ -201,33 +195,10 @@ export function createMenuSearchController(options: {
     }
   });
 
-  const onDocMouseDown = (e: MouseEvent) => {
-    if (!openState) return;
-    const target = e.target as Node | null;
-    const anchor = getDefaultAnchor?.();
-    if (target && !pop.contains(target) && (!anchor || !anchor.contains(target))) {
-      close(false);
-    }
-  };
-
-  const onDocKeyDown = (e: KeyboardEvent) => {
-    if (openState && e.key === 'Escape') {
-      e.preventDefault();
-      close(true);
-    }
-  };
-
-  doc.addEventListener('mousedown', onDocMouseDown);
-  doc.addEventListener('keydown', onDocKeyDown);
-
   return {
     open,
-    close: () => close(false),
-    isOpen: () => openState,
-    destroy() {
-      doc.removeEventListener('mousedown', onDocMouseDown);
-      doc.removeEventListener('keydown', onDocKeyDown);
-      pop.remove();
-    },
+    close: () => overlay.close('programmatic'),
+    isOpen: () => overlay.isOpen(),
+    destroy: () => overlay.destroy(),
   };
 }

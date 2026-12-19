@@ -4,32 +4,13 @@ import {
   getAvailableWritingSystems,
   toggleWritingSystem,
 } from '../commands.js';
+import { isValidBcp47Tag } from '../gloss-model.js';
 import type { WritingSystemOverride } from '../host.js';
 import {
   getActiveWritingSystemFromState,
   getMetaFromState,
   wsDecorationsPluginKey,
 } from './ws-decorations.js';
-
-export function positionDropdown(
-  el: HTMLElement,
-  anchorEl: HTMLElement,
-  doc: Document,
-  estWidth = 240,
-  estHeight = 260,
-): void {
-  const rect = anchorEl.getBoundingClientRect();
-  const win = doc.defaultView;
-  const vw = win?.innerWidth ?? 1024;
-  const vh = win?.innerHeight ?? 768;
-  const left = Math.max(8, Math.min(rect.left, vw - estWidth - 8));
-  const top =
-    rect.bottom + estHeight > vh - 8
-      ? Math.max(8, rect.top - estHeight - 4)
-      : Math.max(8, rect.bottom + 4);
-  el.style.left = `${left}px`;
-  el.style.top = `${top}px`;
-}
 
 export function buildWsPickerDropdownContent(options: {
   doc: Document;
@@ -94,9 +75,28 @@ export function buildWsPickerDropdownContent(options: {
   applyBtn.className = 'fwmd-ws-tag-apply';
   applyBtn.textContent = 'Apply';
 
+  const errorEl = doc.createElement('div');
+  errorEl.className = 'fwmd-ws-picker-error';
+  errorEl.setAttribute('role', 'alert');
+  errorEl.hidden = true;
+
+  const clearError = () => {
+    if (!errorEl.hidden) {
+      errorEl.hidden = true;
+      errorEl.textContent = '';
+      input.removeAttribute('aria-invalid');
+    }
+  };
+
   const applyTag = () => {
     const tag = input.value.trim();
-    if (!tag) return;
+    if (!tag || !isValidBcp47Tag(tag)) {
+      errorEl.textContent = 'Invalid BCP 47 tag (e.g. sw, zh-Hans)';
+      errorEl.hidden = false;
+      input.setAttribute('aria-invalid', 'true');
+      input.focus();
+      return;
+    }
     onClose();
     toggleWritingSystem({ lang: tag })(view.state, view.dispatch, view);
     view.focus();
@@ -109,6 +109,7 @@ export function buildWsPickerDropdownContent(options: {
     applyTag();
   });
 
+  input.addEventListener('input', clearError);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -125,6 +126,7 @@ export function buildWsPickerDropdownContent(options: {
   customRow.appendChild(input);
   customRow.appendChild(applyBtn);
   container.appendChild(customRow);
+  container.appendChild(errorEl);
 
   const plainBtn = doc.createElement('button');
   plainBtn.type = 'button';

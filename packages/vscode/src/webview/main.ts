@@ -2,7 +2,9 @@ import '@fwmd/editor/style.css';
 import './webview.css';
 
 import {
+  CUSTOM_BLOCK_HTML_POLICY,
   createFwmdEditor,
+  renderSanitizedHtml,
   type CustomBlockContext,
   type CustomBlockInstance,
   type EditorCodeAction,
@@ -19,7 +21,6 @@ import type {
   WebviewToHost,
 } from '../webview-protocol.js';
 import { hasMatchingCodeBlockFence } from './custom-block-match.js';
-import { renderSanitizedHtml } from './sanitize.js';
 
 interface VsCodeWebviewApi {
   postMessage(message: WebviewToHost): void;
@@ -199,7 +200,7 @@ function createHostCustomBlock(ctx: CustomBlockContext): CustomBlockInstance | n
       if (rendered.text !== undefined) {
         dom.textContent = rendered.text;
       } else if (rendered.html !== undefined) {
-        renderSanitizedHtml(dom, rendered.html);
+        renderSanitizedHtml(dom, rendered.html, CUSTOM_BLOCK_HTML_POLICY);
       } else {
         renderFallbackCodeBlock(dom, body);
       }

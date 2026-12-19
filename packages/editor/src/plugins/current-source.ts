@@ -22,10 +22,12 @@ export interface ActiveTopLevelBlock {
 export interface CurrentSourceState {
   mode: EditorMode;
   activeBlock: ActiveTopLevelBlock | null;
+  locked: boolean;
 }
 
 export const currentSourcePluginKey = new PluginKey<CurrentSourceState>('fwmd-current-source');
 export const setCurrentSourceModeMeta = 'fwmd-set-current-source-mode';
+const setCurrentSourceLockMeta = 'fwmd-set-current-source-lock';
 
 interface FocusSnapshot {
   selectionStart: number | null;
@@ -161,21 +163,38 @@ export function currentSourcePlugin(
             mode === 'current'
               ? (getActiveTopLevelBlock(instance) ?? getFirstBodyBlock(instance.doc))
               : null,
+          locked: false,
         };
       },
       apply(tr, prev, _oldState, newState) {
         const nextMode = tr.getMeta(setCurrentSourceModeMeta) as EditorMode | undefined;
+        const nextLock = tr.getMeta(setCurrentSourceLockMeta) as boolean | undefined;
         const mode = nextMode ?? prev.mode;
         if (mode !== 'current') {
-          if (prev.mode !== mode || prev.activeBlock !== null) {
-            return { mode, activeBlock: null };
+          if (prev.mode !== mode || prev.activeBlock !== null || prev.locked) {
+            return { mode, activeBlock: null, locked: false };
           }
           return prev;
         }
-        if (nextMode !== undefined || tr.docChanged || tr.selectionSet) {
+        if (nextMode !== undefined || tr.docChanged) {
           return {
             mode,
             activeBlock: getActiveTopLevelBlock(newState) ?? getFirstBodyBlock(newState.doc),
+            locked: false,
+          };
+        }
+        const locked = nextLock !== undefined ? nextLock : prev.locked;
+        if (locked) {
+          if (prev.locked !== locked) {
+            return { mode, activeBlock: prev.activeBlock, locked };
+          }
+          return prev;
+        }
+        if (prev.locked !== locked || tr.selectionSet) {
+          return {
+            mode,
+            activeBlock: getActiveTopLevelBlock(newState) ?? getFirstBodyBlock(newState.doc),
+            locked,
           };
         }
         return prev;
@@ -216,6 +235,13 @@ export function currentSourcePlugin(
 
             let committed = false;
 
+            const setLocked = (next: boolean) => {
+              const cur = currentSourcePluginKey.getState(view.state);
+              if (cur && cur.locked !== next) {
+                view.dispatch(view.state.tr.setMeta(setCurrentSourceLockMeta, next));
+              }
+            };
+
             const exitToRich = () => {
               if (options.onExitToRich) {
                 options.onExitToRich();
@@ -226,17 +252,25 @@ export function currentSourcePlugin(
             };
 
             const commit = (preserveFocus = false): boolean => {
-              if (committed) return true;
+              if (committed) {
+                setLocked(false);
+                return true;
+              }
               const nextRaw = hlHandle.getValue();
               if (nextRaw === initialRaw) {
                 committed = true;
                 errorEl.hidden = true;
+                setLocked(false);
                 return true;
               }
-              if (!options.isEditable()) return true;
+              if (!options.isEditable()) {
+                setLocked(false);
+                return true;
+              }
 
               const parsed = parseFwmd(nextRaw);
               if (!parsed.ok) {
+                setLocked(true);
                 errorEl.textContent = parsed.message;
                 errorEl.hidden = false;
                 hlHandle.textarea.focus();
@@ -249,6 +283,7 @@ export function currentSourcePlugin(
                 blocks.length === 0 ||
                 blocks.every((b) => parsed.origins.get(b)?.syntheticEmpty)
               ) {
+                setLocked(true);
                 errorEl.textContent = 'Block must contain valid Markdown content.';
                 errorEl.hidden = false;
                 hlHandle.textarea.focus();
@@ -269,9 +304,15 @@ export function currentSourcePlugin(
               committed = true;
 
               const currentPos = getPos();
-              if (currentPos === undefined) return true;
+              if (currentPos === undefined) {
+                setLocked(false);
+                return true;
+              }
               const currentNode = view.state.doc.nodeAt(currentPos);
-              if (!currentNode) return true;
+              if (!currentNode) {
+                setLocked(false);
+                return true;
+              }
 
               let tr = view.state.tr.replaceWith(
                 currentPos,
@@ -384,6 +425,18 @@ export function currentSourcePlugin(
         );
 
         return DecorationSet.create(state.doc, [hiddenDeco, widgetDeco]);
+      },
+      handleDOMEvents: {
+        mousedown(view, event) {
+          const ps = currentSourcePluginKey.getState(view.state);
+          if (!ps || ps.mode !== 'current') return false;
+          const ctrl = activeWidgets.get(view);
+          if (ctrl && ctrl.owner === pluginOwner && !ctrl.commit(false)) {
+            event.preventDefault();
+            return true;
+          }
+          return false;
+        },
       },
     },
     view(editorView) {
