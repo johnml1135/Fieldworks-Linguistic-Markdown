@@ -1,6 +1,6 @@
 {
   "name": "@fwmd/editor",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Host-agnostic ProseMirror WYSIWYG editor for FieldWorks Markdown (FWMD)",
   "license": "MIT",
   "type": "module",
