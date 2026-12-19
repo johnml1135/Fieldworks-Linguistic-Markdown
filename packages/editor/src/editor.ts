@@ -559,6 +559,9 @@ export function createFwmdEditor(
       },
       dispatchTransaction(tr: Transaction) {
         if (!view || destroyed) return;
+        if (!isEditable && tr.docChanged && !tr.getMeta(APPLY_EDITS_META)) {
+          return;
+        }
         const nextState = view.state.apply(tr);
         view.updateState(nextState);
 
@@ -798,16 +801,30 @@ export function createFwmdEditor(
       const to = Math.max(from, Math.min(max, range.to));
 
       const $from = view.state.doc.resolve(from);
+      const $to = view.state.doc.resolve(to);
       let sel: Selection;
-      if (from < to && $from.parent.isTextblock && view.state.doc.resolve(to).parent.isTextblock) {
-        sel = TextSelection.create(view.state.doc, from, to);
-      } else {
-        const nodeAfter = $from.nodeAfter;
-        if (nodeAfter && nodeAfter.isAtom && !nodeAfter.isInline) {
-          sel = NodeSelection.create(view.state.doc, from);
+      const nodeAfter = $from.nodeAfter;
+      if (
+        nodeAfter &&
+        nodeAfter.isAtom &&
+        !nodeAfter.isInline &&
+        to <= from + nodeAfter.nodeSize
+      ) {
+        sel = NodeSelection.create(view.state.doc, from);
+      } else if (from < to) {
+        const selFrom = $from.parent.isTextblock ? from : Selection.near($from, 1).from;
+        const selTo = $to.parent.isTextblock ? to : Selection.near($to, -1).to;
+        if (
+          selFrom < selTo &&
+          view.state.doc.resolve(selFrom).parent.isTextblock &&
+          view.state.doc.resolve(selTo).parent.isTextblock
+        ) {
+          sel = TextSelection.create(view.state.doc, selFrom, selTo);
         } else {
           sel = Selection.near($from);
         }
+      } else {
+        sel = Selection.near($from);
       }
       view.dispatch(view.state.tr.setSelection(sel).scrollIntoView());
       view.focus();

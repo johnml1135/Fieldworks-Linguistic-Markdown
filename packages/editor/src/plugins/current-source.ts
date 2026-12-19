@@ -35,6 +35,7 @@ interface FocusSnapshot {
 }
 
 interface ActiveWidgetController {
+  owner: symbol;
   commit: (preserveFocus?: boolean) => boolean;
   restoreFocus: (snapshot: FocusSnapshot) => void;
   setEditable: (editable: boolean) => void;
@@ -148,6 +149,7 @@ export interface CurrentSourcePluginOptions {
 export function currentSourcePlugin(
   options: CurrentSourcePluginOptions,
 ): Plugin<CurrentSourceState> {
+  const pluginOwner = Symbol('fwmd-current-source-owner');
   return new Plugin<CurrentSourceState>({
     key: currentSourcePluginKey,
     state: {
@@ -242,7 +244,11 @@ export function currentSourcePlugin(
               }
 
               const blocks = extractBodyBlocks(parsed.doc);
-              if (blocks.length === 0) {
+              if (
+                nextRaw.trim().length === 0 ||
+                blocks.length === 0 ||
+                blocks.every((b) => parsed.origins.get(b)?.syntheticEmpty)
+              ) {
                 errorEl.textContent = 'Block must contain valid Markdown content.';
                 errorEl.hidden = false;
                 hlHandle.textarea.focus();
@@ -321,6 +327,7 @@ export function currentSourcePlugin(
             card.appendChild(errorEl);
 
             const ctrl: ActiveWidgetController = {
+              owner: pluginOwner,
               commit,
               restoreFocus(snapshot) {
                 hlHandle.textarea.focus();
@@ -381,12 +388,18 @@ export function currentSourcePlugin(
     },
     view(editorView) {
       const unsub = options.subscribeEditable?.(() => {
-        activeWidgets.get(editorView)?.setEditable(options.isEditable());
+        const ctrl = activeWidgets.get(editorView);
+        if (ctrl && ctrl.owner === pluginOwner) {
+          ctrl.setEditable(options.isEditable());
+        }
       });
       return {
         destroy() {
           unsub?.();
-          activeWidgets.get(editorView)?.destroy();
+          const ctrl = activeWidgets.get(editorView);
+          if (ctrl && ctrl.owner === pluginOwner) {
+            ctrl.destroy();
+          }
         },
       };
     },
