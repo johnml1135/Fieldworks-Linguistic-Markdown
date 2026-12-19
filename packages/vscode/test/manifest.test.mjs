@@ -10,7 +10,8 @@ test('package.json declares Phase 1 and Phase 2 extension metadata with zero ext
   assert.equal(pkg.publisher, 'johnml1135');
   assert.equal(pkg.main, './dist/extension.cjs');
   assert.equal(pkg.extensionDependencies, undefined);
-  assert.equal(pkg.dependencies['@fwmd/editor'], '0.1.0');
+  const editorPkg = JSON.parse(readFileSync(resolve(pkgDir, '../editor/package.json'), 'utf8'));
+  assert.equal(pkg.dependencies['@fwmd/editor'], editorPkg.version);
   assert.equal(pkg.dependencies['markdown-it-fwmd'], '0.2.0');
   assert.ok(pkg.activationEvents.includes('onLanguage:markdown'));
   assert.ok(pkg.activationEvents.includes('onCustomEditor:fwmd.liveEditor'));
