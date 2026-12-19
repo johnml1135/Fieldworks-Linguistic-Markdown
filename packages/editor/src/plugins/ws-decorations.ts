@@ -375,7 +375,7 @@ export function wsDecorationsPlugin(options: {
         );
         const decorations =
           activeDecorations.length > 0
-            ? baseDecorations.add(instance.doc, activeDecorations)
+            ? baseDecorations.add(instance.doc, activeDecorations.slice())
             : baseDecorations;
         return {
           meta,
@@ -393,6 +393,15 @@ export function wsDecorationsPlugin(options: {
           | undefined;
         const hostWsChanged = nextHostWs !== undefined;
         const hostWs = hostWsChanged ? { ...nextHostWs } : prev.hostWs;
+
+        if (
+          !hostWsChanged &&
+          !tr.docChanged &&
+          !tr.selectionSet &&
+          !tr.storedMarksSet
+        ) {
+          return prev;
+        }
 
         let meta = prev.meta;
         let metaChanged = false;
@@ -431,11 +440,11 @@ export function wsDecorationsPlugin(options: {
               .find(bFrom, bTo)
               .filter((d) => d.from >= bFrom && d.to <= bTo);
             if (existing.length > 0) {
-              baseDecorations = baseDecorations.remove(existing);
+              baseDecorations = baseDecorations.remove(existing.slice());
             }
             const added = collectWsDecorations(tr.doc, bFrom, bTo, resolver);
             if (added.length > 0) {
-              baseDecorations = baseDecorations.add(tr.doc, added);
+              baseDecorations = baseDecorations.add(tr.doc, added.slice());
             }
           }
         }
@@ -453,7 +462,7 @@ export function wsDecorationsPlugin(options: {
 
         const decorations =
           activeDecorations.length > 0
-            ? baseDecorations.add(tr.doc, activeDecorations)
+            ? baseDecorations.add(tr.doc, activeDecorations.slice())
             : baseDecorations;
 
         return {

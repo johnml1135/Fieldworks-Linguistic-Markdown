@@ -49,6 +49,7 @@ export type WebviewToHost =
   | { type: 'change'; text: string; changes: TextChange[]; version: number }
   | { type: 'activeWs'; info: ActiveSpanInfo | null }
   | { type: 'hoverRequest'; id: number; offset: number }
+  | { type: 'hoverCommand'; uri: string }
   | { type: 'codeActionsRequest'; id: number; from: number; to: number }
   | { type: 'pickerRequest'; id: number; request: PickerRequest }
   | {

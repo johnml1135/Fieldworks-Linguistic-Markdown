@@ -87,6 +87,21 @@ function formatTierTag(marker: string, tag: string | null): string {
   return tag !== null ? `\\${marker}-${tag}` : `\\${marker}`;
 }
 
+const focusedGlossViews = new WeakMap<EditorView, GlossNodeView>();
+
+export function getFocusedGlossPosOnView(view: EditorView): number | null {
+  const nv = focusedGlossViews.get(view);
+  if (!nv) return null;
+  const pos = nv.getNodePos();
+  if (pos === undefined) return null;
+  const node = view.state.doc.nodeAt(pos);
+  if (!node || node.type.name !== 'gloss_block') {
+    focusedGlossViews.delete(view);
+    return null;
+  }
+  return pos;
+}
+
 export class GlossNodeView implements NodeView {
   readonly dom: HTMLElement;
   private readonly numEl: HTMLSpanElement;
@@ -127,6 +142,8 @@ export class GlossNodeView implements NodeView {
     this.dom = doc.createElement('div');
     this.dom.className = 'fwmd-gloss';
     this.dom.setAttribute('data-fwmd-gloss', 'true');
+    this.dom.addEventListener('focusin', this.onDomFocusIn);
+    this.view.dom?.addEventListener?.('focusin', this.onViewFocusIn);
 
     this.numEl = doc.createElement('span');
     this.numEl.className = 'fwmd-gloss-num';
@@ -807,7 +824,27 @@ export class GlossNodeView implements NodeView {
     this.dom.classList.remove('ProseMirror-selectednode');
   }
 
+  private readonly onDomFocusIn = (): void => {
+    focusedGlossViews.set(this.view, this);
+  };
+
+  private readonly onViewFocusIn = (e: FocusEvent): void => {
+    const target = e.target as Node | null;
+    if (target && !this.dom.contains(target) && focusedGlossViews.get(this.view) === this) {
+      focusedGlossViews.delete(this.view);
+    }
+  };
+
+  getNodePos(): number | undefined {
+    return this.getPos();
+  }
+
   destroy(): void {
+    this.dom.removeEventListener('focusin', this.onDomFocusIn);
+    this.view.dom?.removeEventListener?.('focusin', this.onViewFocusIn);
+    if (focusedGlossViews.get(this.view) === this) {
+      focusedGlossViews.delete(this.view);
+    }
     this.rawHandle?.destroy();
     this.rawHandle = null;
     this.rawTextarea = null;

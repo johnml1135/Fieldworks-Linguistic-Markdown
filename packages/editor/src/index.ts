@@ -10,6 +10,7 @@ export {
   type HighlightedTextareaHandle,
   type HighlightedTextareaOptions,
 } from './highlighted-textarea.js';
+export { renderHoverContent } from './hover-sanitize.js';
 export {
   isValidBcp47Tag,
   morphsOfToken,

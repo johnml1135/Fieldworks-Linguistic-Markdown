@@ -100,13 +100,22 @@ function buildHarnessHtml({ editable = true, nativeSource = false } = {}) {
 <script>
   window.__errors = [];
   window.__sent = [];
+  window.__mockHover = null;
   window.__ready = false;
   window.addEventListener('error', (e) => window.__errors.push(String(e.message || e.error)));
   window.addEventListener('unhandledrejection', (e) => window.__errors.push(String(e.reason)));
   window.acquireVsCodeApi = () => ({
     postMessage(msg) {
       window.__sent.push(msg);
-      if (msg.type === 'ready') {
+      if (msg.type === 'hoverRequest') {
+        setTimeout(() => {
+          window.postMessage({
+            type: 'hoverReply',
+            id: msg.id,
+            hover: window.__mockHover,
+          }, '*');
+        }, 10);
+      } else if (msg.type === 'ready') {
         setTimeout(() => {
           window.postMessage({
             type: 'init',
@@ -733,6 +742,164 @@ test('regressions: Source flush & merge conflict guard, Current flushRequest/Esc
     `);
     assert.ok(narrowDims.clientHeight > wideH, `expected Current textarea height to grow on narrow resize (${wideH} -> ${narrowDims.clientHeight})`);
     assert.ok(narrowDims.scrollHeight <= narrowDims.clientHeight + 4, `expected no clipped wrapped lines (scrollHeight=${narrowDims.scrollHeight}, clientHeight=${narrowDims.clientHeight})`);
+  } finally {
+    await close();
+  }
+});
+
+test('rich hover: renders Vern HTML table safely, stays interactive on mouse move, and emits hoverCommand on click', { skip: skipReason }, async () => {
+  const { page, close } = await openPage(browserWsUrl, editUrl, 1120, 820);
+  try {
+    const cmdUri = 'command:vern.showAnalysis?%5B%22123%22%5D';
+    const vernHtml =
+      '<div><div style="color:var(--vscode-descriptionForeground)"><small>parsed (1)</small></div>' +
+      '<table><tr><th align="left">Morpheme</th><th align="left" colspan="2">Gloss</th></tr>' +
+      '<tr><td>ndapalita</td><td>1SG-PST-buy-FV</td><td>verb</td></tr></table>' +
+      `<div><a href="${cmdUri}" style="color:var(--vscode-textLink-foreground)">Open in panel</a></div></div>`;
+
+    const coords = await page.eval(`
+      window.__mockHover = {
+        contents: ${JSON.stringify(vernHtml)},
+        isHtml: true,
+        trusted: true,
+      };
+      const span = document.querySelector('.fwmd-v');
+      const r = span.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    `);
+
+    // Hover over the .fwmd-v span and wait past 250ms debounce
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: coords.x, y: coords.y });
+    const tipCheck = await page.eval(`
+      ${HELPERS}
+      await wait(340);
+      const tip = document.querySelector('.fwmd-tooltip');
+      const hoverBox = tip?.querySelector('.fwmd-tooltip-hover');
+      const tables = hoverBox?.querySelectorAll('table').length ?? 0;
+      const link = hoverBox?.querySelector('a');
+      const lr = link ? rect(link) : null;
+      return {
+        tipVisible: isVisible(tip),
+        tables,
+        hasRawDivText: (hoverBox?.textContent || '').includes('<div>'),
+        linkText: link?.textContent || '',
+        linkCenter: lr ? { x: lr.left + lr.width / 2, y: lr.top + lr.height / 2 } : null,
+      };
+    `);
+    assert.equal(tipCheck.tipVisible, true, 'tooltip should appear when hovering .fwmd-v');
+    assert.equal(tipCheck.tables, 1, 'Vern HTML table should render inside .fwmd-tooltip-hover');
+    assert.equal(tipCheck.hasRawDivText, false, 'raw HTML tags must not appear as text');
+    assert.equal(tipCheck.linkText, 'Open in panel');
+    assert.ok(tipCheck.linkCenter, 'expected rendered command link coordinates');
+
+    // Move mouse over the tooltip link (Wait > 180ms grace timer to verify it stays open!)
+    await page.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: tipCheck.linkCenter.x,
+      y: tipCheck.linkCenter.y,
+    });
+    const stayedOpen = await page.eval(`
+      ${HELPERS}
+      await wait(240);
+      return isVisible(document.querySelector('.fwmd-tooltip'));
+    `);
+    assert.equal(stayedOpen, true, 'tooltip must remain visible while pointer is inside it');
+
+    // Click "Open in panel"
+    await page.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: tipCheck.linkCenter.x,
+      y: tipCheck.linkCenter.y,
+      button: 'left',
+      clickCount: 1,
+    });
+    await page.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: tipCheck.linkCenter.x,
+      y: tipCheck.linkCenter.y,
+      button: 'left',
+      clickCount: 1,
+    });
+    const cmdRes = await page.eval(`
+      ${HELPERS}
+      await wait(50);
+      return {
+        cmds: window.__sent.filter((m) => m.type === 'hoverCommand').map((m) => m.uri),
+        errors: window.__errors,
+      };
+    `);
+    assert.deepEqual(cmdRes.cmds, [cmdUri], 'clicking command link should emit hoverCommand');
+    assert.deepEqual(cmdRes.errors, []);
+  } finally {
+    await close();
+  }
+});
+
+test('Current <-> Rich toggle across .fwmd-v, gloss cell, heading, paragraph, table, fenced_div has zero errors or leftovers', { skip: skipReason }, async () => {
+  const { page, close } = await openPage(browserWsUrl, editUrl, 1120, 820);
+  try {
+    const targets = await page.eval(`
+      const pick = (sel) => {
+        const el = document.querySelector(sel);
+        const r = el.getBoundingClientRect();
+        return { sel, x: r.left + Math.min(20, r.width / 2), y: r.top + r.height / 2 };
+      };
+      return [
+        pick('.fwmd-pm h2'),
+        pick('.fwmd-pm .fwmd-v'),
+        pick('.fwmd-gloss .fwmd-flex-cell'),
+        pick('.fwmd-pm table td'),
+        pick('.fwmd-div p'),
+      ];
+    `);
+
+    for (const target of targets) {
+      await page.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: target.x,
+        y: target.y,
+        button: 'left',
+        clickCount: 1,
+      });
+      await page.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: target.x,
+        y: target.y,
+        button: 'left',
+        clickCount: 1,
+      });
+
+      const cycle = await page.eval(`
+        ${HELPERS}
+        await wait(30);
+        const clickMode = async (label) => {
+          const b = [...document.querySelectorAll('.fwmd-toolbar button')].find((x) => x.innerText?.trim() === label);
+          b.click();
+          await wait(50);
+        };
+        await clickMode('Current');
+        const cardVisible = isVisible(document.querySelector('.fwmd-current-source-card'));
+        const cardVal = document.querySelector('.fwmd-current-source-input')?.value ?? '';
+        await clickMode('Rich');
+        const leftoverCards = document.querySelectorAll('.fwmd-current-source-card').length;
+        const leftoverHidden = document.querySelectorAll('.fwmd-current-source-hidden').length;
+        return {
+          cardVisible,
+          cardVal,
+          leftoverCards,
+          leftoverHidden,
+          errors: window.__errors.slice(),
+        };
+      `);
+
+      assert.equal(cycle.cardVisible, true, `Current card should appear for ${target.sel}`);
+      if (target.sel.includes('fwmd-flex-cell')) {
+        assert.ok(cycle.cardVal.includes('\\tx-seh'), `Current card for gloss cell should open gloss Markdown, got: ${cycle.cardVal}`);
+      }
+      assert.equal(cycle.leftoverCards, 0, `no leftover Current card after returning to Rich from ${target.sel}`);
+      assert.equal(cycle.leftoverHidden, 0, `no leftover hidden block after returning to Rich from ${target.sel}`);
+      assert.deepEqual(cycle.errors, [], `zero errors cycling Current<->Rich from ${target.sel}`);
+    }
   } finally {
     await close();
   }

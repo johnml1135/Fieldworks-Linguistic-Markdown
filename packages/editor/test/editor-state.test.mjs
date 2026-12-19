@@ -7,6 +7,8 @@ import {
   createFwmdEditor,
   createFwmdEditorState,
   createWsResolver,
+  currentSourcePlugin,
+  currentSourcePluginKey,
   diagnosticsPlugin,
   diagnosticsPluginKey,
   escapeCssFontName,
@@ -20,6 +22,7 @@ import {
   insertGlossExample,
   parseFwmd,
   serializeFwmd,
+  setCurrentSourceModeMeta,
   setDiagnosticsMeta,
   setWritingSystemsMeta,
   toggleWritingSystem,
@@ -747,4 +750,72 @@ test('regression 5: external setText resets history state so undo returns false 
   const resetState = createFwmdEditorState(p2.doc);
   assert.equal(undo(resetState), false);
   assert.equal(resetState.doc.textContent, 'Synced external paragraph.');
+});
+
+test('regression 6: ws-decorations with cursor inside .v/.a/lang= survives repeated metadata transactions without null crash', () => {
+  const src = [
+    '---',
+    'fwmd: 1',
+    'vernacular: ta',
+    'analysis: en',
+    '---',
+    '',
+    'Text [vword]{.v} and [aword]{.a} and [arab]{lang=ar}.',
+  ].join('\n');
+
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = createFwmdEditorState(parsed.doc, {
+    withUiPlugins: true,
+    isEditable: () => true,
+  });
+
+  for (const word of ['vword', 'aword', 'arab']) {
+    const pos = findTextOffset(state.doc, word) + 1;
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, pos)));
+    const activeBefore = wsDecorationsPluginKey.getState(state).activeInfo;
+    assert.ok(activeBefore, `expected activeInfo inside ${word}`);
+
+    // Dispatch metadata-only transactions (like Rich <-> Current mode switches)
+    state = state.apply(state.tr.setMeta(setCurrentSourceModeMeta, 'current'));
+    state = state.apply(state.tr.setMeta(setCurrentSourceModeMeta, 'rich'));
+    state = state.apply(state.tr.setMeta(setCurrentSourceModeMeta, 'current'));
+    state = state.apply(state.tr.setMeta(setCurrentSourceModeMeta, 'rich'));
+
+    const activeAfter = wsDecorationsPluginKey.getState(state).activeInfo;
+    assert.deepEqual(activeAfter, activeBefore);
+    assert.equal(
+      wsDecorationsPluginKey.getState(state).activeDecorations.every(Boolean),
+      true,
+    );
+  }
+});
+
+test('regression 7: current-source falls back to first body block when cursor starts on front_matter', () => {
+  const src = ['---', 'fwmd: 1', 'vernacular: ta', '---', '', 'Body paragraph.'].join('\n');
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = createFwmdEditorState(parsed.doc, {
+    withUiPlugins: false,
+  });
+  state = state.reconfigure({
+    plugins: [
+      ...state.plugins,
+      currentSourcePlugin({
+        initialMode: 'rich',
+        isEditable: () => true,
+        getSerialized: () => parsed,
+      }),
+    ],
+  });
+
+  // Selection starts at pos 0 (front_matter)
+  state = state.apply(state.tr.setMeta(setCurrentSourceModeMeta, 'current'));
+  const ps = currentSourcePluginKey.getState(state);
+  assert.equal(ps?.activeBlock?.index, 1);
+  assert.equal(ps?.activeBlock?.node.textContent, 'Body paragraph.');
 });

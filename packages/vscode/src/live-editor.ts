@@ -18,6 +18,7 @@ import {
   shouldRequestLiveFlush,
 } from './live-registries.js';
 import { buildWebviewHtml } from './webview-html.js';
+import { extractHoverInfo } from './hover-extract.js';
 import type { HostToWebview, LiveEditorCommand, WebviewToHost } from './webview-protocol.js';
 
 export const FWMD_LIVE_VIEW_TYPE = 'fwmd.liveEditor';
@@ -60,32 +61,8 @@ function mapDiagnostics(document: vscode.TextDocument): EditorDiagnostic[] {
 function extractHoverText(
   hovers: readonly vscode.Hover[],
   document: vscode.TextDocument,
-): EditorHover | null {
-  const parts: string[] = [];
-  let range: { from: number; to: number } | undefined;
-
-  for (const h of hovers) {
-    if (!range && h.range) {
-      range = {
-        from: document.offsetAt(h.range.start),
-        to: document.offsetAt(h.range.end),
-      };
-    }
-    for (const content of h.contents) {
-      const text =
-        typeof content === 'string'
-          ? content
-          : content && typeof content === 'object' && 'value' in content
-            ? String(content.value)
-            : '';
-      if (text.trim().length > 0) {
-        parts.push(text.trim());
-      }
-    }
-  }
-
-  if (parts.length === 0) return null;
-  return range ? { contents: parts.join('\n\n'), range } : { contents: parts.join('\n\n') };
+) {
+  return extractHoverInfo(hovers, (pos) => document.offsetAt(pos as vscode.Position));
 }
 
 function extractCodeActions(
@@ -164,6 +141,7 @@ class LiveSession {
   #inFlightTargetText: string | undefined;
   #inFlightApply: Promise<void> | null = null;
   readonly #flushGuard = new FlushEpochGuard();
+  #allowedHoverCommands = new Set<string>();
 
   constructor(
     readonly document: vscode.TextDocument,
@@ -239,6 +217,7 @@ class LiveSession {
 
       case 'hoverRequest': {
         let hover: EditorHover | null = null;
+        this.#allowedHoverCommands.clear();
         try {
           const pos = this.document.positionAt(msg.offset);
           const hovers =
@@ -247,11 +226,39 @@ class LiveSession {
               this.document.uri,
               pos,
             )) ?? [];
-          hover = extractHoverText(hovers, this.document);
+          const extracted = extractHoverText(hovers, this.document);
+          hover = extracted.hover;
+          this.#allowedHoverCommands = extracted.allowedCommands;
         } catch {
           hover = null;
+          this.#allowedHoverCommands.clear();
         }
         this.post({ type: 'hoverReply', id: msg.id, hover });
+        break;
+      }
+
+      case 'hoverCommand': {
+        if (!this.#allowedHoverCommands.has(msg.uri)) {
+          break;
+        }
+        try {
+          const parsed = vscode.Uri.parse(msg.uri);
+          const commandId = parsed.path.replace(/^\//, '');
+          if (!commandId) break;
+          let args: unknown[] = [];
+          if (parsed.query) {
+            let decoded: unknown;
+            try {
+              decoded = JSON.parse(parsed.query);
+            } catch {
+              decoded = JSON.parse(decodeURIComponent(parsed.query));
+            }
+            args = Array.isArray(decoded) ? decoded : [decoded];
+          }
+          await vscode.commands.executeCommand(commandId, ...args);
+        } catch {
+          // Ignore malformed or failing command invocations from hover links.
+        }
         break;
       }
 
@@ -433,6 +440,7 @@ class LiveSession {
     clearTimeout(this.#debounceTimer);
     this.#debounceTimer = undefined;
     this.#flushGuard.clear();
+    this.#allowedHoverCommands.clear();
     if (this.#queuedSteps.length > 0 || this.#latestWebviewText !== this.#lastAppliedText) {
       void this.#applyPendingEdits();
     }

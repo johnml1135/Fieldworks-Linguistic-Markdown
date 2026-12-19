@@ -260,6 +260,9 @@ function mountEditor(msg: Extract<HostToWebview, { type: 'init' }>): void {
         null,
       );
     },
+    onHoverCommand(uri) {
+      vscode.postMessage({ type: 'hoverCommand', uri });
+    },
     getCodeActions(from, to) {
       return sendRequest<EditorCodeAction[]>(
         (id) => ({ type: 'codeActionsRequest', id, from, to }),
@@ -291,7 +294,7 @@ function mountEditor(msg: Extract<HostToWebview, { type: 'init' }>): void {
     },
   });
 
-  if (msg.diagnostics.length > 0) {
+  if (Array.isArray(msg.diagnostics) && msg.diagnostics.length > 0) {
     editor.setDiagnostics(msg.diagnostics, msg.diagnosticsVersion);
   }
   vscode.postMessage({ type: 'activeWs', info: editor.getActiveWritingSystem() });
