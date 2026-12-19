@@ -10,6 +10,7 @@ import {
   deleteRow,
   deleteTable,
   exitWritingSystem,
+  getActiveBlockType,
   getAvailableWritingSystems,
   insertExampleGroup,
   insertGlossExample,
@@ -47,6 +48,8 @@ export interface MenuAction {
   shortcut?: string;
   keywords?: readonly string[];
   enabled?: boolean;
+  active?: boolean;
+  menuGroup?: 'block' | 'table' | 'section';
   run: () => void;
 }
 
@@ -69,6 +72,7 @@ export function buildMenuActions(ctx: MenuActionContext): MenuAction[] {
   const overrides = ctx.hostWs ?? wsDecorationsPluginKey.getState(state)?.hostWs;
   const availableWs = getAvailableWritingSystems(meta, overrides);
   const inTable = isRichOrCurrent && isInTable(state);
+  const activeBlock = isRichOrCurrent ? getActiveBlockType(state) : null;
 
   const runPm = (cmd: (s: EditorState, d: (tr: Transaction) => void, v?: EditorView) => boolean) => {
     cmd(state, dispatch, view);
@@ -132,6 +136,8 @@ export function buildMenuActions(ctx: MenuActionContext): MenuAction[] {
       shortcut: 'Mod+Alt+0',
       keywords: ['text', 'body', 'normal'],
       enabled: isRichOrCurrent,
+      active: activeBlock === 'paragraph',
+      menuGroup: 'block',
       run: () => runPm(setParagraph()),
     },
     {
@@ -141,6 +147,8 @@ export function buildMenuActions(ctx: MenuActionContext): MenuAction[] {
       shortcut: 'Mod+Alt+1',
       keywords: ['h1', 'title'],
       enabled: isRichOrCurrent,
+      active: activeBlock === 'heading1',
+      menuGroup: 'block',
       run: () => runPm(setHeading(1)),
     },
     {
@@ -150,6 +158,8 @@ export function buildMenuActions(ctx: MenuActionContext): MenuAction[] {
       shortcut: 'Mod+Alt+2',
       keywords: ['h2', 'subtitle'],
       enabled: isRichOrCurrent,
+      active: activeBlock === 'heading2',
+      menuGroup: 'block',
       run: () => runPm(setHeading(2)),
     },
     {
@@ -159,6 +169,8 @@ export function buildMenuActions(ctx: MenuActionContext): MenuAction[] {
       shortcut: 'Mod+Alt+3',
       keywords: ['h3'],
       enabled: isRichOrCurrent,
+      active: activeBlock === 'heading3',
+      menuGroup: 'block',
       run: () => runPm(setHeading(3)),
     },
     {
@@ -168,6 +180,8 @@ export function buildMenuActions(ctx: MenuActionContext): MenuAction[] {
       shortcut: 'Mod+Alt+4',
       keywords: ['h4'],
       enabled: isRichOrCurrent,
+      active: activeBlock === 'heading4',
+      menuGroup: 'block',
       run: () => runPm(setHeading(4)),
     },
     {
@@ -176,6 +190,8 @@ export function buildMenuActions(ctx: MenuActionContext): MenuAction[] {
       category: 'Formatting',
       keywords: ['blockquote', '>'],
       enabled: isRichOrCurrent,
+      active: activeBlock === 'blockquote',
+      menuGroup: 'block',
       run: () => runPm(toggleBlockquote()),
     },
     {
@@ -184,6 +200,8 @@ export function buildMenuActions(ctx: MenuActionContext): MenuAction[] {
       category: 'Formatting',
       keywords: ['pre', 'fence', 'motif'],
       enabled: isRichOrCurrent,
+      active: activeBlock === 'code_block',
+      menuGroup: 'block',
       run: () => runPm(toggleCodeBlock()),
     },
     {
@@ -287,6 +305,7 @@ export function buildMenuActions(ctx: MenuActionContext): MenuAction[] {
     category: 'Table',
     keywords: ['table', 'grid'],
     enabled: isRichOrCurrent,
+    menuGroup: 'table',
     run: () => runPm(insertTable(3, 3)),
   });
 
@@ -294,18 +313,20 @@ export function buildMenuActions(ctx: MenuActionContext): MenuAction[] {
     actions.push(
       {
         id: 'tbl-row-above',
-        title: 'Add row above',
+        title: '+ Row above',
         category: 'Table',
-        keywords: ['table', 'row', 'insert'],
+        keywords: ['table', 'row', 'add', 'insert'],
         enabled: true,
+        menuGroup: 'table',
         run: () => runPm(addRowBefore),
       },
       {
         id: 'tbl-row-below',
-        title: 'Add row below',
+        title: '+ Row below',
         category: 'Table',
-        keywords: ['table', 'row', 'insert'],
+        keywords: ['table', 'row', 'add', 'insert'],
         enabled: true,
+        menuGroup: 'table',
         run: () => runPm(addRowAfter),
       },
       {
@@ -314,30 +335,34 @@ export function buildMenuActions(ctx: MenuActionContext): MenuAction[] {
         category: 'Table',
         keywords: ['table', 'row', 'remove'],
         enabled: true,
+        menuGroup: 'table',
         run: () => runPm(deleteRow),
       },
       {
         id: 'tbl-col-left',
-        title: 'Add column left',
+        title: '+ Col left',
         category: 'Table',
-        keywords: ['table', 'column', 'insert'],
+        keywords: ['table', 'column', 'col', 'add', 'insert'],
         enabled: true,
+        menuGroup: 'table',
         run: () => runPm(addColumnBefore),
       },
       {
         id: 'tbl-col-right',
-        title: 'Add column right',
+        title: '+ Col right',
         category: 'Table',
-        keywords: ['table', 'column', 'insert'],
+        keywords: ['table', 'column', 'col', 'add', 'insert'],
         enabled: true,
+        menuGroup: 'table',
         run: () => runPm(addColumnAfter),
       },
       {
         id: 'tbl-col-del',
-        title: 'Delete column',
+        title: 'Delete col',
         category: 'Table',
-        keywords: ['table', 'column', 'remove'],
+        keywords: ['table', 'column', 'col', 'remove'],
         enabled: true,
+        menuGroup: 'table',
         run: () => runPm(deleteColumn),
       },
       {
@@ -346,6 +371,7 @@ export function buildMenuActions(ctx: MenuActionContext): MenuAction[] {
         category: 'Table',
         keywords: ['table', 'remove'],
         enabled: true,
+        menuGroup: 'table',
         run: () => runPm(deleteTable),
       },
     );
@@ -363,26 +389,29 @@ export function buildMenuActions(ctx: MenuActionContext): MenuAction[] {
     },
     {
       id: 'ins-example-group',
-      title: 'Insert example group',
+      title: 'Example group (:::)',
       category: 'Insert',
-      keywords: ['example', 'group', 'subexample', ':::'],
+      keywords: ['example', 'group', 'subexample', 'insert', ':::'],
       enabled: isRichOrCurrent,
+      menuGroup: 'section',
       run: () => runPm(insertExampleGroup()),
     },
     {
       id: 'ins-section-v',
-      title: 'Insert language section: Vernacular (.v)',
+      title: 'Language section: Vernacular (.v)',
       category: 'Insert',
-      keywords: ['section', 'div', 'vernacular', '.v'],
+      keywords: ['section', 'div', 'vernacular', 'insert', '.v'],
       enabled: isRichOrCurrent,
+      menuGroup: 'section',
       run: () => runPm(insertLanguageSection({ via: 'v' })),
     },
     {
       id: 'ins-section-a',
-      title: 'Insert language section: Analysis (.a)',
+      title: 'Language section: Analysis (.a)',
       category: 'Insert',
-      keywords: ['section', 'div', 'analysis', '.a'],
+      keywords: ['section', 'div', 'analysis', 'insert', '.a'],
       enabled: isRichOrCurrent,
+      menuGroup: 'section',
       run: () => runPm(insertLanguageSection({ via: 'a' })),
     },
   );
@@ -391,10 +420,11 @@ export function buildMenuActions(ctx: MenuActionContext): MenuAction[] {
     const label = ws.name ? `${ws.name} (${ws.tag})` : ws.tag;
     actions.push({
       id: `ins-section-${ws.tag}`,
-      title: `Insert language section: ${label}`,
+      title: `Language section: ${label}`,
       category: 'Insert',
-      keywords: ['section', 'div', 'language', ws.tag, ...(ws.name ? [ws.name] : [])],
+      keywords: ['section', 'div', 'language', 'insert', ws.tag, ...(ws.name ? [ws.name] : [])],
       enabled: isRichOrCurrent,
+      menuGroup: 'section',
       run: () => runPm(insertLanguageSection({ lang: ws.tag })),
     });
   }

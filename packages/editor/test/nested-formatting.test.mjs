@@ -10,7 +10,7 @@ import {
   toggleItalic,
   toggleWritingSystem,
 } from '../dist/index.js';
-import { mountTestEditor } from './_dom-harness.mjs';
+import { makePasteEvent, mountTestEditor } from './_dom-harness.mjs';
 
 function applyCmd(state, cmd) {
   let next = state;
@@ -949,5 +949,176 @@ describe('Cross-Mode & Cross-Widget Undo/Redo', () => {
     h.clickMode('Rich');
     assert.equal(h.editor.getText(), `${afterEdit}\n| x | y | z |`);
     assert.ok(h.editor.getText().includes('| :--- | :---: | ---: |'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Suite 7: Paste & HTML parseDOM edge cases
+// ---------------------------------------------------------------------------
+
+describe('Paste & HTML parseDOM edge cases', () => {
+  let h;
+
+  before(() => {
+    h = mountTestEditor('Initial.');
+  });
+
+  after(() => {
+    h.destroy();
+  });
+
+  function reset(text) {
+    h.editor.setEditable(true);
+    h.editor.setMode('rich');
+    h.editor.setText(text);
+  }
+
+  test('7a. Pasting HTML <a> with href, data-guid, and title preserves all attributes in FWMD', () => {
+    const guid = '7d2c9a10-3e4f-4a5b-8c6d-7e8f9a0b1c2d';
+    reset('See SLOT end.');
+    h.selectText('SLOT');
+
+    const html = `<a href="https://example.com/entry" data-guid="${guid}" title="Lex">palit</a>`;
+    h.pmEl().dispatchEvent(makePasteEvent(h.window, 'palit', html));
+    h.flushRaf();
+
+    const { md, parsed } = h.assertValidMarkdown('pasted guid link');
+    assert.equal(
+      md,
+      `See [palit](https://example.com/entry "Lex"){guid=${guid}} end.`,
+    );
+    const linkRun = collectTextMarkRuns(parsed.doc).find((r) => r.text === 'palit');
+    const linkMark = linkRun?.marks.find((m) => m.type === 'link');
+    assert.ok(linkMark, 'link mark should exist on pasted text');
+    assert.equal(linkMark.attrs.href, 'https://example.com/entry');
+    assert.equal(linkMark.attrs.title, 'Lex');
+    assert.equal(linkMark.attrs.guid, guid);
+
+    const aEl = h.pmEl().querySelector('a[href]');
+    assert.ok(aEl);
+    assert.equal(aEl.getAttribute('href'), 'https://example.com/entry');
+    assert.equal(aEl.getAttribute('title'), 'Lex');
+    assert.equal(aEl.getAttribute('data-guid'), guid);
+    assert.deepEqual(h.uncaughtErrors, []);
+  });
+
+  test('7b. Pasting HTML writing-system spans (.fwmd-v lang=ta and lang=ar dir=rtl) preserves ws marks', () => {
+    reset('Start SLOT end.');
+    h.selectText('SLOT');
+
+    const html = '<span class="fwmd-v" lang="ta">உலகத்தை</span> <span lang="ar" dir="rtl">كتاب</span>';
+    h.pasteText(h.pmEl(), 'உலகத்தை كتاب', html);
+
+    const { md, parsed } = h.assertValidMarkdown('pasted ws spans');
+    assert.equal(md, 'Start [உலகத்தை]{lang=ta} [كتاب]{lang=ar dir=rtl} end.');
+
+    const runs = collectTextMarkRuns(parsed.doc);
+    const taRun = runs.find((r) => r.text === 'உலகத்தை');
+    const taWs = taRun?.marks.find((m) => m.type === 'ws');
+    assert.ok(taWs, 'Tamil ws mark should be preserved');
+    assert.equal(taWs.attrs.lang, 'ta');
+
+    const arRun = runs.find((r) => r.text === 'كتاب');
+    const arWs = arRun?.marks.find((m) => m.type === 'ws');
+    assert.ok(arWs, 'Arabic ws mark should be preserved');
+    assert.equal(arWs.attrs.lang, 'ar');
+    assert.equal(arWs.attrs.dir, 'rtl');
+
+    const wsSpans = [...h.pmEl().querySelectorAll('span[data-fwmd-ws]')];
+    assert.ok(wsSpans.some((s) => s.getAttribute('lang') === 'ta' && s.textContent === 'உலகத்தை'));
+    assert.ok(
+      wsSpans.some(
+        (s) => s.getAttribute('lang') === 'ar' && s.getAttribute('dir') === 'rtl' && s.textContent === 'كتاب',
+      ),
+    );
+    assert.deepEqual(h.uncaughtErrors, []);
+  });
+
+  test('7c. Pasting HTML <img> preserves src, alt, and title', () => {
+    reset('Figure: SLOT.');
+    h.selectText('SLOT');
+
+    const html = '<img src="https://example.com/fig.png" alt="Figure 1" title="Chart">';
+    h.pasteText(h.pmEl(), '', html);
+
+    const { md, parsed } = h.assertValidMarkdown('pasted image');
+    assert.equal(md, 'Figure: ![Figure 1](https://example.com/fig.png "Chart").');
+
+    let imgNode = null;
+    parsed.doc.descendants((node) => {
+      if (node.type.name === 'image') imgNode = node;
+    });
+    assert.ok(imgNode, 'image node should exist in parsed doc');
+    assert.equal(imgNode.attrs.src, 'https://example.com/fig.png');
+    assert.equal(imgNode.attrs.alt, 'Figure 1');
+    assert.equal(imgNode.attrs.title, 'Chart');
+
+    const imgEl = h.pmEl().querySelector('img');
+    assert.ok(imgEl);
+    assert.equal(imgEl.getAttribute('src'), 'https://example.com/fig.png');
+    assert.equal(imgEl.getAttribute('alt'), 'Figure 1');
+    assert.equal(imgEl.getAttribute('title'), 'Chart');
+    assert.deepEqual(h.uncaughtErrors, []);
+  });
+
+  test('7d. Pasting malicious javascript: links rejects unsafe href in DOM and serialized Markdown', () => {
+    reset('Check SLOT1 and SLOT2 here.');
+    h.selectText('SLOT1');
+    h.pasteText(h.pmEl(), 'evil', '<a href="javascript:alert(1)">evil</a>');
+
+    h.selectText('SLOT2');
+    h.pasteText(h.pmEl(), 'evil2', '<a href="\x7fjavascript:alert(1)">evil2</a>');
+
+    const { md, parsed } = h.assertValidMarkdown('malicious link paste');
+    assert.equal(md, 'Check evil and evil2 here.');
+    assert.equal(md.toLowerCase().includes('javascript:'), false, `Unsafe scheme leaked into markdown: ${md}`);
+    assert.equal(h.pmEl().querySelector('a[href]'), null, 'No a[href] element should be rendered');
+    assert.equal(
+      h.pmEl().innerHTML.toLowerCase().includes('javascript:'),
+      false,
+      'Unsafe scheme must not appear in DOM',
+    );
+
+    let hasLinkMark = false;
+    parsed.doc.descendants((node) => {
+      if (node.marks.some((m) => m.type.name === 'link')) hasLinkMark = true;
+    });
+    assert.equal(hasLinkMark, false, 'Unsafe links must not produce link marks');
+    assert.deepEqual(h.uncaughtErrors, []);
+  });
+
+  test('7e. Pasting plain multi-line text in paragraph, .v span, table cell, and code_block succeeds cleanly', () => {
+    const multi = 'line one\nline two';
+
+    // 1. Inside a paragraph
+    reset('Before SLOT after.');
+    h.selectText('SLOT');
+    h.pasteText(h.pmEl(), multi);
+    let res = h.assertValidMarkdown('multiline paste in paragraph');
+    assert.equal(res.md, 'Before line one\n\nline two after.');
+
+    // 2. Inside a .v span
+    reset('See [vern SLOT]{.v} end.');
+    h.selectText('SLOT');
+    h.pasteText(h.pmEl(), multi);
+    res = h.assertValidMarkdown('multiline paste in .v span');
+    assert.equal(res.md, 'See [vern line one]{.v}\n\n[line two]{.v} end.');
+
+    // 3. Inside a table cell
+    reset('| Col1 | Col2 |\n| --- | --- |\n| SLOT | val |');
+    h.selectText('SLOT');
+    h.pasteText(h.pmEl(), multi);
+    res = h.assertValidMarkdown('multiline paste in table cell');
+    assert.equal(res.md, '| Col1 | Col2 |\n| --- | --- |\n| line one line two | val |');
+
+    // 4. Inside a code_block
+    reset('```js\nconst a = 1;\nSLOT\n```');
+    h.selectText('SLOT');
+    h.pasteText(h.pmEl(), multi);
+    res = h.assertValidMarkdown('multiline paste in code_block');
+    assert.equal(res.md, '```js\nconst a = 1;\nline one\nline two\n```');
+
+    assert.deepEqual(h.errors, []);
+    assert.deepEqual(h.uncaughtErrors, []);
   });
 });

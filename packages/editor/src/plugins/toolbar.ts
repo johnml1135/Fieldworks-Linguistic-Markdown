@@ -1,52 +1,37 @@
-import { parseFrontMatter } from 'markdown-it-fwmd/ws';
 import { redo, undo } from 'prosemirror-history';
 import { type Command, Plugin, PluginKey } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import {
   type ActiveBlockType,
-  addColumnAfter,
-  addColumnBefore,
-  addRowAfter,
-  addRowBefore,
-  deleteColumn,
-  deleteRow,
-  deleteTable,
   exitWritingSystem,
   getActiveBlockType,
-  getAvailableWritingSystems,
-  insertExampleGroup,
   insertGlossExample,
   insertHorizontalRule,
-  insertLanguageSection,
-  insertTable,
   isInTable,
   isMarkActive,
-  setHeading,
-  setParagraph,
   toggleBlockquote,
   toggleBold,
   toggleBulletList,
   toggleCode,
-  toggleCodeBlock,
   toggleItalic,
   toggleOrderedList,
   toggleStrike,
   toggleWritingSystem,
 } from '../commands.js';
+import { createFrontMatterPanel } from '../front-matter-panel.js';
 import type { EditorMode, ToolbarMode, WritingSystemOverride } from '../host.js';
-import { highlightYaml } from '../highlight.js';
-import { createHighlightedTextarea } from '../highlighted-textarea.js';
 import { fwmdSchema } from '../schema.js';
 import { getMetaDefaults } from '../ws-resolve.js';
+import { createFloatingOverlay } from './floating-overlay.js';
 import { type LinkPopoverHandle, openLinkPopover } from './link-popover.js';
+import { buildMenuActions } from './menu-actions.js';
 import { createMenuSearchController, type MenuSearchController } from './menu-search.js';
 import { formatShortcut } from './shortcut.js';
 import {
   getActiveWritingSystemFromState,
   getMetaFromState,
-  wsDecorationsPluginKey,
 } from './ws-decorations.js';
-import { buildWsPickerDropdownContent, positionDropdown } from './ws-picker.js';
+import { buildWsPickerDropdownContent } from './ws-picker.js';
 
 export const toolbarPluginKey = new PluginKey('fwmd-toolbar');
 
@@ -185,18 +170,28 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       const dropdownEl = doc.createElement('div');
       dropdownEl.className = 'fwmd-dropdown';
       dropdownEl.setAttribute('role', 'menu');
-      dropdownEl.hidden = true;
       doc.body.appendChild(dropdownEl);
 
       let activeDropdown: string | null = null;
       let formatRowOpen = false;
       let metaDrawerOpen = false;
       let linkPopover: LinkPopoverHandle | null = null;
-      let lastCommittedMetaRaw = '';
+
+      const dropdownOverlay = createFloatingOverlay({
+        doc,
+        el: dropdownEl,
+        estimatedSize: { width: 240, height: 260 },
+        ignoredOutsideEls: () => [toolbarEl],
+        onClose: (reason) => {
+          activeDropdown = null;
+          if (reason === 'escape') {
+            editorView.focus();
+          }
+        },
+      });
 
       const closeDropdown = () => {
-        activeDropdown = null;
-        dropdownEl.hidden = true;
+        dropdownOverlay.close('programmatic');
       };
 
       const runCmd = (cmd: Command) => {
@@ -266,43 +261,63 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         dropdownEl.appendChild(item);
       };
 
-      const openBlockMenu = (anchor: HTMLElement) => {
+      const getMenuActionContext = () => ({
+        hostWs: options.getHostWs?.(),
+        mode: getEditorMode(),
+        setMode: (next: EditorMode) => setEditorMode(next),
+        toggleFormatRow: () => {
+          formatRowOpen = !formatRowOpen;
+          syncState(editorView);
+        },
+        toggleMetaDrawer: () => {
+          metaDrawerOpen = !metaDrawerOpen;
+          syncState(editorView);
+        },
+        openLink: () => {
+          if (!options.isEditable()) return;
+          const linkRect = linkBtn.getBoundingClientRect();
+          const aaRect = aaBtn.getBoundingClientRect();
+          const anchorEl =
+            linkRect.width > 0 || linkRect.height > 0
+              ? linkBtn
+              : aaRect.width > 0 || aaRect.height > 0
+                ? aaBtn
+                : toolbarEl;
+          linkPopover = openLinkPopover({ view: editorView, anchorEl });
+        },
+      });
+
+      const openGroupMenu = (
+        group: 'block' | 'table' | 'section',
+        anchor: HTMLElement,
+        estimatedSize: { width: number; height: number },
+      ) => {
         if (!options.isEditable()) return;
-        if (activeDropdown === 'block') {
+        if (activeDropdown === group && dropdownOverlay.isOpen()) {
           closeDropdown();
           return;
         }
-        activeDropdown = 'block';
+        activeDropdown = group;
         dropdownEl.textContent = '';
-        const cur = getActiveBlockType(editorView.state);
-        appendDropdownAction('Paragraph', 'Mod+Alt+0', cur === 'paragraph', () =>
-          setParagraph()(editorView.state, editorView.dispatch, editorView),
-        );
-        appendDropdownAction('Heading 1', 'Mod+Alt+1', cur === 'heading1', () =>
-          setHeading(1)(editorView.state, editorView.dispatch, editorView),
-        );
-        appendDropdownAction('Heading 2', 'Mod+Alt+2', cur === 'heading2', () =>
-          setHeading(2)(editorView.state, editorView.dispatch, editorView),
-        );
-        appendDropdownAction('Heading 3', 'Mod+Alt+3', cur === 'heading3', () =>
-          setHeading(3)(editorView.state, editorView.dispatch, editorView),
-        );
-        appendDropdownAction('Heading 4', 'Mod+Alt+4', cur === 'heading4', () =>
-          setHeading(4)(editorView.state, editorView.dispatch, editorView),
-        );
-        appendDropdownAction('Quote', undefined, cur === 'blockquote', () =>
-          toggleBlockquote()(editorView.state, editorView.dispatch, editorView),
-        );
-        appendDropdownAction('Code block', undefined, cur === 'code_block', () =>
-          toggleCodeBlock()(editorView.state, editorView.dispatch, editorView),
-        );
-        positionDropdown(dropdownEl, anchor, doc, 210, 250);
-        dropdownEl.hidden = false;
+        const actions = buildMenuActions({
+          ...getMenuActionContext(),
+          state: editorView.state,
+          dispatch: editorView.dispatch,
+          view: editorView,
+        }).filter((a) => a.menuGroup === group && a.enabled !== false);
+        for (const action of actions) {
+          appendDropdownAction(action.title, action.shortcut, Boolean(action.active), action.run);
+        }
+        dropdownOverlay.open(anchor, { estimatedSize });
+      };
+
+      const openBlockMenu = (anchor: HTMLElement) => {
+        openGroupMenu('block', anchor, { width: 210, height: 250 });
       };
 
       const openWsMenu = (anchor: HTMLElement) => {
         if (!options.isEditable()) return;
-        if (activeDropdown === 'ws') {
+        if (activeDropdown === 'ws' && dropdownOverlay.isOpen()) {
           closeDropdown();
           return;
         }
@@ -314,81 +329,16 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
           container: dropdownEl,
           onClose: closeDropdown,
         });
-        positionDropdown(dropdownEl, anchor, doc, 250, 280);
-        dropdownEl.hidden = false;
+        dropdownOverlay.open(anchor, { estimatedSize: { width: 250, height: 280 } });
       };
 
       const openTableMenu = (anchor: HTMLElement) => {
-        if (!options.isEditable()) return;
-        if (activeDropdown === 'table') {
-          closeDropdown();
-          return;
-        }
-        activeDropdown = 'table';
-        dropdownEl.textContent = '';
         const inTable = isInTable(editorView.state);
-        appendDropdownAction('Insert 3×3 table', undefined, false, () =>
-          insertTable(3, 3)(editorView.state, editorView.dispatch, editorView),
-        );
-        if (inTable) {
-          appendDropdownAction('+ Row above', undefined, false, () =>
-            addRowBefore(editorView.state, editorView.dispatch),
-          );
-          appendDropdownAction('+ Row below', undefined, false, () =>
-            addRowAfter(editorView.state, editorView.dispatch),
-          );
-          appendDropdownAction('Delete row', undefined, false, () =>
-            deleteRow(editorView.state, editorView.dispatch),
-          );
-          appendDropdownAction('+ Col left', undefined, false, () =>
-            addColumnBefore(editorView.state, editorView.dispatch),
-          );
-          appendDropdownAction('+ Col right', undefined, false, () =>
-            addColumnAfter(editorView.state, editorView.dispatch),
-          );
-          appendDropdownAction('Delete col', undefined, false, () =>
-            deleteColumn(editorView.state, editorView.dispatch),
-          );
-          appendDropdownAction('Delete table', undefined, false, () =>
-            deleteTable(editorView.state, editorView.dispatch),
-          );
-        }
-        positionDropdown(dropdownEl, anchor, doc, 200, inTable ? 280 : 60);
-        dropdownEl.hidden = false;
+        openGroupMenu('table', anchor, { width: 200, height: inTable ? 280 : 60 });
       };
 
       const openSectionMenu = (anchor: HTMLElement) => {
-        if (!options.isEditable()) return;
-        if (activeDropdown === 'section') {
-          closeDropdown();
-          return;
-        }
-        activeDropdown = 'section';
-        dropdownEl.textContent = '';
-        appendDropdownAction('Example group (:::)', undefined, false, () =>
-          insertExampleGroup()(editorView.state, editorView.dispatch, editorView),
-        );
-        appendDropdownAction('Language section: Vernacular (.v)', undefined, false, () =>
-          insertLanguageSection({ via: 'v' })(editorView.state, editorView.dispatch, editorView),
-        );
-        appendDropdownAction('Language section: Analysis (.a)', undefined, false, () =>
-          insertLanguageSection({ via: 'a' })(editorView.state, editorView.dispatch, editorView),
-        );
-        const meta = getMetaFromState(editorView.state);
-        const hostWs =
-          options.getHostWs?.() ?? wsDecorationsPluginKey.getState(editorView.state)?.hostWs;
-        for (const ws of getAvailableWritingSystems(meta, hostWs)) {
-          const label = ws.name ? `${ws.name} (${ws.tag})` : ws.tag;
-          appendDropdownAction(`Language section: ${label}`, undefined, false, () =>
-            insertLanguageSection({ lang: ws.tag })(
-              editorView.state,
-              editorView.dispatch,
-              editorView,
-            ),
-          );
-        }
-        positionDropdown(dropdownEl, anchor, doc, 260, 220);
-        dropdownEl.hidden = false;
+        openGroupMenu('section', anchor, { width: 260, height: 220 });
       };
 
       // Menu search pill (Full mode)
@@ -676,61 +626,23 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       metaBtn?.setAttribute('aria-expanded', 'false');
 
       // Meta drawer DOM
-      const metaHeader = doc.createElement('div');
-      metaHeader.className = 'fwmd-meta-header';
-      const metaBadge = doc.createElement('span');
-      metaBadge.className = 'fwmd-fm-badge';
-      metaBadge.textContent = 'FWMD';
-      const metaSummary = doc.createElement('span');
-      metaSummary.className = 'fwmd-meta-summary';
-      metaHeader.appendChild(metaBadge);
-      metaHeader.appendChild(metaSummary);
-
-      const syncMetaSummary = (raw: string) => {
-        const parsedFm = raw ? parseFrontMatter(raw).frontMatter : null;
-        const v =
-          parsedFm && typeof parsedFm['vernacular'] === 'string' && parsedFm['vernacular']
-            ? parsedFm['vernacular']
-            : '—';
-        const a =
-          parsedFm && typeof parsedFm['analysis'] === 'string' && parsedFm['analysis']
-            ? parsedFm['analysis']
-            : '—';
-        metaSummary.textContent = ` · Vernacular: ${v} · Analysis: ${a}`;
-        if (metaBtn) {
-          metaBtn.title = `FWMD metadata · Vernacular: ${v} · Analysis: ${a}`;
-        }
-      };
-
-      const metaHandle = createHighlightedTextarea({
+      const metaPanel = createFrontMatterPanel({
         doc,
-        className: 'fwmd-meta-textarea',
-        autoResize: true,
-        minRows: 4,
+        view: editorView,
+        isEditable: options.isEditable,
+        headerClassName: 'fwmd-meta-header',
+        summaryClassName: 'fwmd-meta-summary',
+        textareaClassName: 'fwmd-meta-textarea',
         placeholder: '---\nfwmd: 1\nvernacular: \nanalysis: \n---',
-        highlight: highlightYaml,
-        onInput(val) {
-          if (!options.isEditable()) return;
-          lastCommittedMetaRaw = val;
-          syncMetaSummary(val);
-
-          const docNode = editorView.state.doc;
-          const hasFm = docNode.childCount > 0 && docNode.child(0).type.name === 'front_matter';
-          if (hasFm) {
-            const fmNode = docNode.child(0);
-            if (val === fmNode.attrs.raw) return;
-            editorView.dispatch(
-              editorView.state.tr.setNodeMarkup(0, undefined, { ...fmNode.attrs, raw: val }),
-            );
-          } else if (val.trim().length > 0) {
-            const fmNode = fwmdSchema.nodes.front_matter.create({ raw: val });
-            editorView.dispatch(editorView.state.tr.insert(0, fmNode));
+        onSummaryChange: ({ vernacular, analysis }) => {
+          if (metaBtn) {
+            metaBtn.title = `FWMD metadata · Vernacular: ${vernacular} · Analysis: ${analysis}`;
           }
         },
       });
 
-      metaDrawer.appendChild(metaHeader);
-      metaDrawer.appendChild(metaHandle.wrapper);
+      metaDrawer.appendChild(metaPanel.headerEl);
+      metaDrawer.appendChild(metaPanel.textareaWrapper);
 
       // Desktop slots for responsive relocation (no duplicated button instances)
       const desktopHistorySlot = doc.createElement('span');
@@ -888,7 +800,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       const syncState = (view: EditorView) => {
         const editable = options.isEditable();
         toolbarEl.hidden = !editable;
-        metaHandle.setReadOnly(!editable);
+        metaPanel.setReadOnly(!editable);
         if (!editable) {
           for (const b of formatAndInsertButtons) {
             if (b) b.disabled = true;
@@ -942,14 +854,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
             ? state.doc.child(0)
             : null;
         const fmRaw = fmNode ? String(fmNode.attrs.raw || '') : '';
-        if (fmRaw !== lastCommittedMetaRaw) {
-          lastCommittedMetaRaw = fmRaw;
-          metaHandle.setValue(fmRaw);
-        }
-        if (!metaDrawer.hidden) {
-          metaHandle.autoSize();
-        }
-        syncMetaSummary(fmRaw);
+        metaPanel.sync(fmRaw, { autoSize: !metaDrawer.hidden });
 
         if (isSourceMode) return;
 
@@ -1014,31 +919,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
           doc,
           view: editorView,
           getDefaultAnchor: () => searchBtn,
-          getContext: () => ({
-            hostWs: options.getHostWs?.(),
-            mode: getEditorMode(),
-            setMode: (next) => setEditorMode(next),
-            toggleFormatRow: () => {
-              formatRowOpen = !formatRowOpen;
-              syncState(editorView);
-            },
-            toggleMetaDrawer: () => {
-              metaDrawerOpen = !metaDrawerOpen;
-              syncState(editorView);
-            },
-            openLink: () => {
-              if (!options.isEditable()) return;
-              const linkRect = linkBtn.getBoundingClientRect();
-              const aaRect = aaBtn.getBoundingClientRect();
-              const anchorEl =
-                linkRect.width > 0 || linkRect.height > 0
-                  ? linkBtn
-                  : aaRect.width > 0 || aaRect.height > 0
-                    ? aaBtn
-                    : toolbarEl;
-              linkPopover = openLinkPopover({ view: editorView, anchorEl });
-            },
-          }),
+          getContext: getMenuActionContext,
         });
       }
 
@@ -1059,28 +940,6 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       };
       toolbarControllers.set(editorView, controller);
 
-      const onDocMouseDown = (e: MouseEvent) => {
-        const target = e.target as Node | null;
-        if (
-          !dropdownEl.hidden &&
-          target &&
-          !dropdownEl.contains(target) &&
-          !toolbarEl.contains(target)
-        ) {
-          closeDropdown();
-        }
-      };
-
-      const onDocKeyDown = (e: KeyboardEvent) => {
-        if (e.key === 'Escape' && !dropdownEl.hidden) {
-          closeDropdown();
-          editorView.focus();
-        }
-      };
-
-      doc.addEventListener('mousedown', onDocMouseDown);
-      doc.addEventListener('keydown', onDocKeyDown);
-
       const unsubEditable = options.subscribeEditable?.(() => syncState(editorView));
       syncState(editorView);
 
@@ -1092,14 +951,11 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
           resizeObserver?.disconnect();
           toolbarControllers.delete(editorView);
           unsubEditable?.();
-          closeDropdown();
+          dropdownOverlay.destroy();
           linkPopover?.destroy();
           menuSearch?.destroy();
-          metaHandle.destroy();
-          doc.removeEventListener('mousedown', onDocMouseDown);
-          doc.removeEventListener('keydown', onDocKeyDown);
+          metaPanel.destroy();
           toolbarEl.remove();
-          dropdownEl.remove();
         },
       };
     },

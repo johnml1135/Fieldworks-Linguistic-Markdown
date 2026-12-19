@@ -4,6 +4,7 @@ import test from 'node:test';
 import { undo } from 'prosemirror-history';
 import { EditorState, TextSelection } from 'prosemirror-state';
 import {
+  LineIndex,
   createFwmdEditor,
   createFwmdEditorState,
   createWsResolver,
@@ -14,6 +15,9 @@ import {
   escapeCssFontName,
   exampleNumbersPlugin,
   exitWritingSystem,
+  extractFwmdAttrs,
+  formatAttrBlock,
+  formatAttrValue,
   fwmdSchema,
   getActiveWritingSystemFromState,
   getDiagnosticsAtPos,
@@ -26,10 +30,12 @@ import {
   setDiagnosticsMeta,
   setIgnoreDiagnosticSourcesMeta,
   setWritingSystemsMeta,
+  toDomFwmdAttrs,
   toggleWritingSystem,
   wsDecorationsPlugin,
   wsDecorationsPluginKey,
 } from '@fwmd/editor';
+import { computeOverlayPosition } from '../dist/plugins/floating-overlay.js';
 import { CustomBlockNodeView } from '../dist/nodeviews/custom-block-nodeview.js';
 import { FrontMatterNodeView } from '../dist/nodeviews/front-matter-nodeview.js';
 import { GlossNodeView } from '../dist/nodeviews/gloss-nodeview.js';
@@ -1204,4 +1210,405 @@ test('SourceMap: pmRangeToMd maps full Markdown span of escaped punctuation, HTM
   assertFullRoundTrip('\n> ', src.indexOf('first'));
   assertFullRoundTrip('  \n> ');
   assertFullRoundTrip('\\\n> ');
+});
+
+test('computeOverlayPosition: below/above auto-flip, viewport clamping, and small/zero-size anchors', () => {
+  const viewport = { width: 800, height: 600 };
+  const overlay = { width: 200, height: 120 };
+
+  // 1. Default below placement when space is available
+  assert.deepEqual(
+    computeOverlayPosition({ left: 100, top: 50, width: 80, height: 20 }, overlay, viewport),
+    { left: 100, top: 74, placement: 'below' },
+  );
+
+  // 2. Auto-flip above when overflowing bottom and space above fits
+  assert.deepEqual(
+    computeOverlayPosition({ left: 100, top: 500, bottom: 520, width: 80, height: 20 }, overlay, viewport),
+    { left: 100, top: 376, placement: 'above' },
+  );
+
+  // 3. Respects autoFlip: false (stays below, clamped to viewport bottom - padding - height)
+  assert.deepEqual(
+    computeOverlayPosition(
+      { left: 100, top: 500, bottom: 520, width: 80, height: 20 },
+      overlay,
+      viewport,
+      { autoFlip: false },
+    ),
+    { left: 100, top: 472, placement: 'below' },
+  );
+
+  // 4. When both sides overflow, picks the side with larger available space
+  assert.deepEqual(
+    computeOverlayPosition({ left: 50, top: 140, bottom: 160, width: 40, height: 20 }, { width: 100, height: 150 }, { width: 400, height: 250 }),
+    { left: 50, top: 8, placement: 'above' },
+  );
+
+  // 5. Auto-flip below when placement is 'above' and overflowing top
+  assert.deepEqual(
+    computeOverlayPosition(
+      { left: 100, top: 40, bottom: 60, width: 80, height: 20 },
+      overlay,
+      viewport,
+      { placement: 'above' },
+    ),
+    { left: 100, top: 64, placement: 'below' },
+  );
+
+  // 6. Keeps 'above' when space above fits
+  assert.deepEqual(
+    computeOverlayPosition(
+      { left: 100, top: 300, bottom: 320, width: 80, height: 20 },
+      overlay,
+      viewport,
+      { placement: 'above' },
+    ),
+    { left: 100, top: 176, placement: 'above' },
+  );
+
+  // 7. Horizontal left/right clamping within viewport (start & center align, plus narrow viewport)
+  assert.deepEqual(
+    computeOverlayPosition({ left: 750, top: 50, width: 40, height: 20 }, overlay, viewport),
+    { left: 592, top: 74, placement: 'below' },
+  );
+  assert.deepEqual(
+    computeOverlayPosition({ left: -20, top: 50, width: 30, height: 20 }, overlay, viewport),
+    { left: 8, top: 74, placement: 'below' },
+  );
+  assert.deepEqual(
+    computeOverlayPosition(
+      { left: 10, top: 50, width: 20, height: 20 },
+      overlay,
+      viewport,
+      { align: 'center' },
+    ),
+    { left: 8, top: 74, placement: 'below' },
+  );
+  assert.deepEqual(
+    computeOverlayPosition(
+      { left: 780, top: 50, width: 20, height: 20 },
+      overlay,
+      viewport,
+      { align: 'center' },
+    ),
+    { left: 592, top: 74, placement: 'below' },
+  );
+  assert.deepEqual(
+    computeOverlayPosition({ left: 60, top: 40, width: 10, height: 10 }, { width: 220, height: 140 }, { width: 150, height: 100 }),
+    { left: 8, top: 8, placement: 'below' },
+  );
+
+  // 8. Small / zero-size / omitted-dimension anchors
+  assert.deepEqual(
+    computeOverlayPosition({ left: 300, top: 100, width: 0, height: 0 }, overlay, viewport, { align: 'center' }),
+    { left: 200, top: 104, placement: 'below' },
+  );
+  assert.deepEqual(
+    computeOverlayPosition({ left: 120, top: 100 }, overlay, viewport),
+    { left: 120, top: 104, placement: 'below' },
+  );
+  assert.deepEqual(
+    computeOverlayPosition({ left: 200, top: 100, width: 2, height: 1 }, overlay, viewport, { align: 'center' }),
+    { left: 101, top: 105, placement: 'below' },
+  );
+});
+
+test('attrs & lines edge cases: quoting/escaping, duplicates, mixed EOLs, empty lines, and line/col conversions', () => {
+  // attrs.ts: formatAttrValue & formatAttrBlock
+  assert.equal(formatAttrValue('plain_tag-1'), 'plain_tag-1');
+  assert.equal(formatAttrValue(''), '""');
+  assert.equal(formatAttrValue('hello world'), '"hello world"');
+  assert.equal(formatAttrValue('say "hi"'), '"say \\"hi\\""');
+  assert.equal(formatAttrValue('a\\b "c"'), '"a\\\\b \\"c\\""');
+  assert.equal(formatAttrValue("it's"), '"it\'s"');
+  assert.equal(formatAttrValue('k=v'), '"k=v"');
+  assert.equal(formatAttrValue('a}b'), '"a}b"');
+
+  assert.equal(formatAttrBlock({}), '');
+  assert.equal(
+    formatAttrBlock({
+      id: 'ex1',
+      classes: ['note', 'note', 'aside'],
+      via: 'v',
+      lang: 'en US',
+      dir: 'ltr',
+      guid: 'g-1',
+      extraAttrs: [
+        ['data-note', 'say "hi"'],
+        ['data-note', 'two words'],
+      ],
+    }),
+    '{#ex1 .note .note .aside .v lang="en US" dir=ltr guid=g-1 data-note="say \\"hi\\"" data-note="two words"}',
+  );
+
+  // attrs.ts: extractFwmdAttrs & toDomFwmdAttrs
+  const extracted = extractFwmdAttrs([
+    ['id', 'first'],
+    ['id', 'second'],
+    ['class', 'v dup  dup  tag'],
+    ['note', 'quoted "value" \\ here'],
+    ['note', 'second note'],
+  ]);
+  assert.deepEqual(extracted, {
+    id: 'second',
+    classes: ['dup', 'dup', 'tag'],
+    lang: null,
+    via: 'v',
+    dir: null,
+    guid: null,
+    extraAttrs: [
+      ['note', 'quoted "value" \\ here'],
+      ['note', 'second note'],
+    ],
+  });
+
+  // Conflicting .v + .a or explicit lang disables via and keeps classes intact
+  const bothVia = extractFwmdAttrs([['class', 'v a extra']]);
+  assert.equal(bothVia.via, null);
+  assert.deepEqual(bothVia.classes, ['v', 'a', 'extra']);
+
+  const withExplicitLang = extractFwmdAttrs([
+    ['class', 'v'],
+    ['lang', 'seh'],
+  ]);
+  assert.equal(withExplicitLang.via, null);
+  assert.equal(withExplicitLang.lang, 'seh');
+  assert.deepEqual(withExplicitLang.classes, ['v']);
+
+  // withGuid and omit
+  const guidExtracted = extractFwmdAttrs(
+    [
+      ['guid', '1234'],
+      ['lang', 'ta'],
+      ['dir', 'ltr'],
+      ['skip', 'x'],
+      ['keep', 'a b'],
+    ],
+    { withGuid: true, omit: ['skip'] },
+  );
+  assert.equal(guidExtracted.guid, '1234');
+  assert.equal(guidExtracted.lang, null);
+  assert.equal(guidExtracted.dir, null);
+  assert.deepEqual(guidExtracted.extraAttrs, [['keep', 'a b']]);
+
+  assert.deepEqual(
+    toDomFwmdAttrs(
+      {
+        id: 'id1',
+        classes: ['dup', 'dup'],
+        via: 'v',
+        lang: 'ta',
+        dir: 'ltr',
+        guid: 'g1',
+        extraAttrs: [
+          ['note', 'a "b"'],
+          ['data-raw', '1'],
+          ['aria-label', 'two words'],
+        ],
+      },
+      'base',
+    ),
+    {
+      class: 'base dup dup fwmd-v',
+      'data-via': 'v',
+      id: 'id1',
+      lang: 'ta',
+      dir: 'ltr',
+      style: 'unicode-bidi: isolate',
+      'data-guid': 'g1',
+      'data-note': 'a "b"',
+      'data-raw': '1',
+      'aria-label': 'two words',
+    },
+  );
+
+  // parseFwmd + serializeFwmd with quoted spaces and duplicate classes/attrs
+  const attrDoc = parseFwmd('[word]{.foo .foo data-x="a b" data-y="c" data-y="d"}');
+  assert.equal(attrDoc.ok, true);
+  if (attrDoc.ok) {
+    const mark = attrDoc.doc.child(0).firstChild.marks[0];
+    assert.deepEqual(mark.attrs.classes, ['foo', 'foo']);
+    assert.deepEqual(mark.attrs.extraAttrs, [
+      ['data-x', 'a b'],
+      ['data-y', 'd'],
+    ]);
+  }
+
+  // lines.ts: mixed \r\n / \n / bare \r, empty lines, BOM, and line/col conversions
+  const mixed = 'ab\r\ncd\nef\rgh\r\n\r\nij';
+  const li = LineIndex.fromOriginal(mixed);
+  assert.equal(li.eol, '\r\n');
+  assert.equal(li.hasBom, false);
+  // Bare \r is preserved in norm, while \r\n becomes \n
+  assert.equal(li.norm, 'ab\ncd\nef\rgh\n\nij');
+
+  for (let nOff = 0; nOff <= li.normLength; nOff++) {
+    const oOff = li.normToOrig(nOff);
+    assert.equal(li.origToNorm(oOff), nOff, `round-trip norm->orig->norm at ${nOff}`);
+  }
+  // Inside the first \r\n pair (index 3 is \n of \r\n): origToNorm clamps to end of line 0 (norm offset 2)
+  assert.equal(li.origToNorm(3), 2);
+  // Line 3 is "ef\rgh" starting at orig offset 7
+  assert.deepEqual(li.offsetToLineChar(7), { line: 2, character: 0 });
+  assert.deepEqual(li.offsetToLineChar(10), { line: 2, character: 3 }); // after bare \r
+  assert.equal(li.lineCharToOffset(2, 3), 10);
+  // Empty line 4 (between \r\n at 12..14 and \r\n at 14..16)
+  assert.deepEqual(li.offsetToLineChar(14), { line: 3, character: 0 });
+  assert.equal(li.lineCharToOffset(3, 5), 14);
+  // Out-of-bounds clamping on lineCharToOffset and offsetToLineChar
+  assert.deepEqual(li.offsetToLineChar(-10), { line: 0, character: 0 });
+  assert.deepEqual(li.offsetToLineChar(999), { line: 4, character: 2 });
+  assert.equal(li.lineCharToOffset(-1, -5), 0);
+  assert.equal(li.lineCharToOffset(99, 99), mixed.length);
+
+  // Empty string, single/consecutive empty lines, trailing newline, and BOM-only
+  const emptyLi = LineIndex.fromOriginal('');
+  assert.equal(emptyLi.normLength, 0);
+  assert.deepEqual(emptyLi.offsetToLineChar(0), { line: 0, character: 0 });
+  assert.equal(emptyLi.lineCharToOffset(0, 0), 0);
+  assert.equal(emptyLi.normToOrig(0), 0);
+  assert.equal(emptyLi.origToNorm(0), 0);
+
+  const blanksLi = LineIndex.fromOriginal('\r\n\r\n');
+  assert.equal(blanksLi.norm, '\n\n');
+  assert.deepEqual(blanksLi.offsetToLineChar(0), { line: 0, character: 0 });
+  assert.deepEqual(blanksLi.offsetToLineChar(2), { line: 1, character: 0 });
+  assert.deepEqual(blanksLi.offsetToLineChar(4), { line: 2, character: 0 });
+  assert.equal(blanksLi.lineCharToOffset(2, 0), 4);
+
+  const bomLi = LineIndex.fromOriginal('\uFEFFone\r\ntwo\n');
+  assert.equal(bomLi.hasBom, true);
+  assert.equal(bomLi.origToNorm(0), 0);
+  assert.equal(bomLi.origToNorm(1), 0);
+  assert.equal(bomLi.normToOrig(0), 1);
+  assert.equal(bomLi.normToOrig(4), 6); // 't' of 'two'
+  assert.deepEqual(bomLi.offsetToLineChar(6), { line: 1, character: 0 });
+  assert.equal(bomLi.lineCharToOffset(1, 3), 9);
+
+  const fromNorm = LineIndex.fromNormalized('one\ntwo\n', true, '\r\n');
+  assert.equal(fromNorm.origLength, '\uFEFFone\r\ntwo\r\n'.length);
+  assert.equal(fromNorm.normToOrig(4), 6);
+});
+
+test('example-numbers plugin: nested .example fenced_div numbering, invalid gloss skipping, and renumbering on delete', () => {
+  const src = [
+    '```{.gloss #top1}',
+    '\\tx-seh  mwana',
+    '```',
+    '',
+    ':::: {.example #outer}',
+    '',
+    '```{.gloss #o1}',
+    '\\tx-seh  bukhu',
+    '```',
+    '',
+    '```{.gloss #o-bad}',
+    'invalid gloss block',
+    '```',
+    '',
+    '::: {.example #inner}',
+    '',
+    '```{.gloss #i1}',
+    '\\tx-seh  izolo',
+    '```',
+    '',
+    '```{.gloss #i-bad}',
+    '\\mb-seh  only-morphemes',
+    '```',
+    '',
+    '```{.gloss #i2}',
+    '\\tx-seh  msika',
+    '```',
+    '',
+    ':::',
+    '',
+    '```{.gloss #o2}',
+    '\\tx-seh  nyumba',
+    '```',
+    '',
+    '::::',
+    '',
+    ':::: {.example #outer-empty}',
+    '',
+    '::: {.example #inner-only}',
+    '',
+    '```{.gloss #i3}',
+    '\\tx-seh  madzi',
+    '```',
+    '',
+    ':::',
+    '',
+    '::::',
+    '',
+    '```{.gloss #top2}',
+    '\\tx-seh  moto',
+    '```',
+  ].join('\n');
+
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = EditorState.create({
+    schema: fwmdSchema,
+    doc: parsed.doc,
+    plugins: [exampleNumbersPlugin()],
+  });
+
+  const collectPositions = (doc) => {
+    const gloss = {};
+    const divs = {};
+    doc.descendants((node, pos) => {
+      if (node.type.name === 'gloss_block' && node.attrs.id) {
+        gloss[node.attrs.id] = { pos, node };
+      }
+      if (node.type.name === 'fenced_div' && node.attrs.id) {
+        divs[node.attrs.id] = { pos, node };
+      }
+    });
+    return { gloss, divs };
+  };
+
+  let { gloss, divs } = collectPositions(state.doc);
+  assert.equal(getExampleNumber(state, gloss.top1.pos), '(1)');
+  assert.equal(getExampleGroupNumber(state, divs.outer.pos), '(2)');
+  assert.equal(getExampleNumber(state, gloss.o1.pos), '(2a)');
+  assert.equal(getExampleNumber(state, gloss['o-bad'].pos), null);
+  assert.equal(getExampleNumber(state, gloss.o2.pos), '(2b)');
+  assert.equal(getExampleGroupNumber(state, divs.inner.pos), '(3)');
+  assert.equal(getExampleNumber(state, gloss.i1.pos), '(3a)');
+  assert.equal(getExampleNumber(state, gloss['i-bad'].pos), null);
+  assert.equal(getExampleNumber(state, gloss.i2.pos), '(3b)');
+  assert.equal(getExampleGroupNumber(state, divs['outer-empty'].pos), null);
+  assert.equal(getExampleGroupNumber(state, divs['inner-only'].pos), '(4)');
+  assert.equal(getExampleNumber(state, gloss.i3.pos), '(4a)');
+  assert.equal(getExampleNumber(state, gloss.top2.pos), '(5)');
+
+  // Delete #i1 inside nested #inner -> #i2 renumbers to (3a); outer & siblings unchanged
+  state = state.apply(state.tr.delete(gloss.i1.pos, gloss.i1.pos + gloss.i1.node.nodeSize));
+  ({ gloss, divs } = collectPositions(state.doc));
+  assert.equal(getExampleNumber(state, gloss.top1.pos), '(1)');
+  assert.equal(getExampleGroupNumber(state, divs.outer.pos), '(2)');
+  assert.equal(getExampleNumber(state, gloss.o1.pos), '(2a)');
+  assert.equal(getExampleNumber(state, gloss.o2.pos), '(2b)');
+  assert.equal(getExampleGroupNumber(state, divs.inner.pos), '(3)');
+  assert.equal(getExampleNumber(state, gloss['i-bad'].pos), null);
+  assert.equal(getExampleNumber(state, gloss.i2.pos), '(3a)');
+  assert.equal(getExampleGroupNumber(state, divs['inner-only'].pos), '(4)');
+  assert.equal(getExampleNumber(state, gloss.i3.pos), '(4a)');
+  assert.equal(getExampleNumber(state, gloss.top2.pos), '(5)');
+
+  // Delete #o1 and #o2 from #outer -> #outer loses its group number, #inner promotes to (2)
+  state = state.apply(state.tr.delete(gloss.o2.pos, gloss.o2.pos + gloss.o2.node.nodeSize));
+  ({ gloss, divs } = collectPositions(state.doc));
+  state = state.apply(state.tr.delete(gloss.o1.pos, gloss.o1.pos + gloss.o1.node.nodeSize));
+  ({ gloss, divs } = collectPositions(state.doc));
+  assert.equal(getExampleNumber(state, gloss.top1.pos), '(1)');
+  assert.equal(getExampleGroupNumber(state, divs.outer.pos), null);
+  assert.equal(getExampleGroupNumber(state, divs.inner.pos), '(2)');
+  assert.equal(getExampleNumber(state, gloss.i2.pos), '(2a)');
+  assert.equal(getExampleGroupNumber(state, divs['inner-only'].pos), '(3)');
+  assert.equal(getExampleNumber(state, gloss.i3.pos), '(3a)');
+  assert.equal(getExampleNumber(state, gloss.top2.pos), '(4)');
 });

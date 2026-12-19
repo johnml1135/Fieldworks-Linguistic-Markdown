@@ -3,6 +3,7 @@ import type { EditorView } from 'prosemirror-view';
 import { getActiveBlockType, isMarkActive } from '../commands.js';
 import type { WritingSystemOverride } from '../host.js';
 import { fwmdSchema } from '../schema.js';
+import { createFloatingOverlay } from './floating-overlay.js';
 import { filterSlashItems, getSlashItems, type SlashItem } from './slash-items.js';
 
 export interface SlashMenuState {
@@ -47,18 +48,6 @@ function detectSlashTrigger(state: EditorState, editable: boolean): SlashMatch |
 
 export function isSlashMenuOpen(state: EditorState): boolean {
   return slashMenuPluginKey.getState(state)?.active ?? false;
-}
-
-function positionPopup(el: HTMLElement, coords: { left: number; bottom: number }, doc: Document): void {
-  const win = doc.defaultView;
-  const vw = win?.innerWidth ?? 1024;
-  const vh = win?.innerHeight ?? 768;
-  const maxW = 290;
-  const estH = 260;
-  const left = Math.max(8, Math.min(coords.left, vw - maxW - 8));
-  const top = coords.bottom + estH > vh - 8 ? Math.max(8, coords.bottom - estH - 24) : coords.bottom + 6;
-  el.style.left = `${left}px`;
-  el.style.top = `${top}px`;
 }
 
 export interface SlashMenuPluginOptions {
@@ -210,22 +199,28 @@ export function slashMenuPlugin(options: SlashMenuPluginOptions): Plugin<SlashMe
       const menuEl = doc.createElement('div');
       menuEl.className = 'fwmd-slash-menu';
       menuEl.setAttribute('role', 'listbox');
-      menuEl.hidden = true;
       doc.body.appendChild(menuEl);
 
-      const close = () => {
-        const ps = slashMenuPluginKey.getState(editorView.state);
-        if (ps?.active) {
-          editorView.dispatch(editorView.state.tr.setMeta(SLASH_META, { type: 'dismiss', pos: ps.from }));
-        } else {
-          menuEl.hidden = true;
-        }
-      };
+      const overlay = createFloatingOverlay({
+        doc,
+        el: menuEl,
+        estimatedSize: { width: 290, height: 260 },
+        gap: 6,
+        blurTargets: [editorView.dom],
+        dismissOnEscape: false,
+        onClose: (reason) => {
+          if (reason === 'programmatic') return;
+          const ps = slashMenuPluginKey.getState(editorView.state);
+          if (ps?.active) {
+            editorView.dispatch(editorView.state.tr.setMeta(SLASH_META, { type: 'dismiss', pos: ps.from }));
+          }
+        },
+      });
 
       const render = (view: EditorView) => {
         const ps = slashMenuPluginKey.getState(view.state);
         if (!ps || !ps.active || !options.isEditable()) {
-          menuEl.hidden = true;
+          overlay.close('programmatic');
           return;
         }
 
@@ -270,33 +265,17 @@ export function slashMenuPlugin(options: SlashMenuPluginOptions): Plugin<SlashMe
         }
 
         const coords = view.coordsAtPos(ps.from);
-        positionPopup(menuEl, { left: coords.left, bottom: coords.bottom }, doc);
-        menuEl.hidden = false;
+        overlay.open({
+          left: coords.left,
+          top: coords.top,
+          right: coords.right,
+          bottom: coords.bottom,
+        });
       };
-
-      const onDocMouseDown = (e: MouseEvent) => {
-        const target = e.target as Node | null;
-        if (!menuEl.hidden && target && !menuEl.contains(target)) {
-          close();
-        }
-      };
-
-      const onBlur = () => {
-        close();
-      };
-
-      const onScroll = () => {
-        if (!menuEl.hidden) close();
-      };
-
-      const win = doc.defaultView;
-      doc.addEventListener('mousedown', onDocMouseDown);
-      editorView.dom.addEventListener('blur', onBlur);
-      win?.addEventListener('scroll', onScroll, true);
 
       const unsubEditable = options.subscribeEditable?.(() => {
         if (!options.isEditable()) {
-          menuEl.hidden = true;
+          overlay.close('programmatic');
         }
       });
 
@@ -308,10 +287,7 @@ export function slashMenuPlugin(options: SlashMenuPluginOptions): Plugin<SlashMe
         },
         destroy() {
           unsubEditable?.();
-          doc.removeEventListener('mousedown', onDocMouseDown);
-          editorView.dom.removeEventListener('blur', onBlur);
-          win?.removeEventListener('scroll', onScroll, true);
-          menuEl.remove();
+          overlay.destroy();
         },
       };
     },

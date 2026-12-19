@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { renderHoverContent } from '../dist/index.js';
+import { JSDOM } from 'jsdom';
+import {
+  CUSTOM_BLOCK_HTML_POLICY,
+  HOVER_HTML_POLICY,
+  renderHoverContent,
+  renderSanitizedHtml,
+  sanitizeHtmlToFragment,
+} from '../dist/index.js';
 
 function createMockDoc() {
   class MockNode {
-    constructor(nodeType, tagName = '') {
+    constructor(nodeType, tagName = '', ownerDocument = null) {
       this.nodeType = nodeType;
       this.tagName = tagName;
+      this.ownerDocument = ownerDocument;
       this.children = [];
       this.attrs = new Map();
       this.listeners = new Map();
@@ -41,9 +49,12 @@ function createMockDoc() {
     }
     set textContent(val) {
       this.children = [];
-      const t = new MockNode(3);
-      t.nodeValue = String(val ?? '');
-      this.children.push(t);
+      const text = String(val ?? '');
+      if (text) {
+        const t = new MockNode(3, '', this.ownerDocument);
+        t.nodeValue = text;
+        this.children.push(t);
+      }
     }
   }
 
@@ -55,20 +66,21 @@ function createMockDoc() {
     return out;
   }
 
-  return {
+  const doc = {
     createElement(tag) {
-      return new MockNode(1, tag.toUpperCase());
+      return new MockNode(1, tag.toUpperCase(), doc);
     },
     createTextNode(txt) {
-      const n = new MockNode(3);
+      const n = new MockNode(3, '', doc);
       n.nodeValue = String(txt ?? '');
       return n;
     },
     createDocumentFragment() {
-      return new MockNode(11, '#fragment');
+      return new MockNode(11, '#fragment', doc);
     },
     findAll,
   };
+  return doc;
 }
 
 const VERN_TAMIL_HOVER =
@@ -175,4 +187,196 @@ test('renderHoverContent renders plain Markdown safely when isHtml is false', ()
   assert.equal(a.getAttribute('href'), 'https://example.com');
   assert.equal(doc.findAll(frag, (n) => n.tagName === 'DIV').length, 0, 'raw HTML tags must stay literal text');
   assert.ok(frag.textContent.includes('<div>literal</div>'));
+});
+
+function createSanitizeEngines() {
+  const mockDoc = createMockDoc();
+  const jsdom = new JSDOM('<!doctype html><html><body></body></html>');
+  const domDoc = jsdom.window.document;
+  return [
+    {
+      name: 'headless-fallback',
+      doc: mockDoc,
+      createTarget: () => mockDoc.createElement('div'),
+      queryAll: (root, tag) => mockDoc.findAll(root, (n) => n.tagName === tag.toUpperCase()),
+      childCount: (el) => el.children.length,
+    },
+    {
+      name: 'DOMParser',
+      doc: domDoc,
+      createTarget: () => domDoc.createElement('div'),
+      queryAll: (root, tag) => Array.from(root.querySelectorAll(tag)),
+      childCount: (el) => el.childNodes.length,
+    },
+  ];
+}
+
+test('sanitizeHtmlToFragment: out-of-range and lone-surrogate numeric entities never throw RangeError', () => {
+  const entitySamples = [
+    '&#x9999999;',
+    '&#99999999;',
+    '&#xD800;',
+    '&#xDFFF;',
+  ];
+  const html =
+    `<p title="attr ${entitySamples.join(' ')}">text ${entitySamples.join(' ')} ` +
+    `<a href="https://example.com/?q=&#x9999999;&#99999999;&#xD800;&#xDFFF;">link</a>` +
+    `<img src="data:image/png;base64,iVBORw0KGgo=" alt="img &#xD800; &#x9999999;"></p>`;
+
+  for (const engine of createSanitizeEngines()) {
+    for (const policy of [HOVER_HTML_POLICY, CUSTOM_BLOCK_HTML_POLICY]) {
+      let frag;
+      assert.doesNotThrow(
+        () => {
+          frag = sanitizeHtmlToFragment(engine.doc, html, policy);
+        },
+        `${engine.name}: must not throw RangeError on out-of-range or surrogate entities`,
+      );
+      const links = engine.queryAll(frag, 'a');
+      assert.equal(links.length, 1, `${engine.name}: safe link around entities should render`);
+      assert.ok(links[0].getAttribute('href')?.startsWith('https://example.com/?q='));
+    }
+
+    const target = engine.createTarget();
+    assert.doesNotThrow(() => {
+      renderSanitizedHtml(target, html, CUSTOM_BLOCK_HTML_POLICY);
+    }, `${engine.name}: renderSanitizedHtml must not throw RangeError`);
+    assert.ok(target.textContent.includes('text '), `${engine.name}: surrounding text preserved`);
+  }
+});
+
+test('sanitizeHtmlToFragment: control-char URL obfuscation is strictly rejected on both a[href] and img[src]', () => {
+  const obfuscatedUrls = [
+    '\x7fjavascript:alert(1)',
+    '\u0085javascript:alert(1)',
+    '\t\n javascript:alert(1)',
+    '\x00data:text/html,<script>1</script>',
+    'java\t\nscript:alert(1)',
+    '&#x7f;javascript:alert(1)',
+    '&#x85;javascript:alert(1)',
+    '&#9;&#10; javascript:alert(1)',
+    '&#0;data:text/html,evil',
+  ];
+
+  for (const engine of createSanitizeEngines()) {
+    for (const badUrl of obfuscatedUrls) {
+      // Test with CUSTOM_BLOCK_HTML_POLICY (allows both <img> and relative URLs)
+      const customHtml = `<a href="${badUrl}">click</a><img src="${badUrl}" alt="pic">`;
+      const customFrag = sanitizeHtmlToFragment(engine.doc, customHtml, CUSTOM_BLOCK_HTML_POLICY);
+      const customA = engine.queryAll(customFrag, 'a')[0];
+      const customImg = engine.queryAll(customFrag, 'img')[0];
+      assert.ok(customA, `${engine.name}: <a> element present for ${JSON.stringify(badUrl)}`);
+      assert.equal(
+        customA.getAttribute('href'),
+        null,
+        `${engine.name} (CUSTOM_BLOCK): must reject obfuscated a[href] ${JSON.stringify(badUrl)}`,
+      );
+      assert.ok(customImg, `${engine.name}: <img> element present for ${JSON.stringify(badUrl)}`);
+      assert.equal(
+        customImg.getAttribute('src'),
+        null,
+        `${engine.name} (CUSTOM_BLOCK): must reject obfuscated img[src] ${JSON.stringify(badUrl)}`,
+      );
+      assert.equal(engine.queryAll(customFrag, 'script').length, 0);
+
+      // Test with HOVER_HTML_POLICY as well
+      const hoverHtml = `<a href="${badUrl}">click</a><img src="${badUrl}" alt="pic">`;
+      const hoverFrag = sanitizeHtmlToFragment(engine.doc, hoverHtml, HOVER_HTML_POLICY);
+      const hoverA = engine.queryAll(hoverFrag, 'a')[0];
+      assert.equal(
+        hoverA.getAttribute('href'),
+        null,
+        `${engine.name} (HOVER): must reject obfuscated a[href] ${JSON.stringify(badUrl)}`,
+      );
+      assert.equal(engine.queryAll(hoverFrag, 'img').length, 0, `${engine.name} (HOVER): drops img`);
+    }
+  }
+});
+
+test('CUSTOM_BLOCK_HTML_POLICY and renderSanitizedHtml allow safe media/links and strip dangerous tags/attrs', () => {
+  const html =
+    '<div class="chart-wrap" lang="ta" dir="ltr" onclick="alert(1)" onmouseover="alert(2)">' +
+    '<img src="data:image/png;base64,iVBORw0KGgo=" alt="chart" onerror="alert(3)">' +
+    '<img src="data:text/html,<script>1</script>" alt="bad-script-data">' +
+    '<img src="data:text/html,evil" alt="bad-html-data">' +
+    '<svg onload="alert(4)"><circle cx="5" cy="5" r="5"></circle></svg>' +
+    '<script>window.__xss = 1;</script>' +
+    '<style>body { display: none; }</style>' +
+    '<iframe src="https://evil.example"></iframe>' +
+    '<a href="https://example.com/docs" onclick="alert(5)">docs</a>' +
+    '<a href="#section">jump</a>' +
+    '<a href="command:vern.run">cmd</a>' +
+    '</div>';
+
+  for (const engine of createSanitizeEngines()) {
+    const target = engine.createTarget();
+    target.appendChild(engine.doc.createElement('span'));
+    assert.equal(engine.childCount(target), 1);
+
+    renderSanitizedHtml(target, html, CUSTOM_BLOCK_HTML_POLICY);
+
+    // Dangerous tags completely dropped
+    assert.equal(engine.queryAll(target, 'svg').length, 0, `${engine.name}: drops <svg>`);
+    assert.equal(engine.queryAll(target, 'script').length, 0, `${engine.name}: drops <script>`);
+    assert.equal(engine.queryAll(target, 'style').length, 0, `${engine.name}: drops <style>`);
+    assert.equal(engine.queryAll(target, 'iframe').length, 0, `${engine.name}: drops <iframe>`);
+    assert.equal(engine.queryAll(target, 'span').length, 0, `${engine.name}: clears prior children`);
+
+    // Wrapper attributes preserved except on* handlers
+    const divs = engine.queryAll(target, 'div');
+    assert.equal(divs.length, 1);
+    assert.equal(divs[0].getAttribute('class'), 'chart-wrap');
+    assert.equal(divs[0].getAttribute('lang'), 'ta');
+    assert.equal(divs[0].getAttribute('dir'), 'ltr');
+    assert.equal(divs[0].getAttribute('onclick'), null);
+    assert.equal(divs[0].getAttribute('onmouseover'), null);
+
+    // Images: valid PNG data URI kept, data:text/html src rejected, onerror stripped
+    const imgs = engine.queryAll(target, 'img');
+    assert.equal(imgs.length, 3);
+    assert.equal(imgs[0].getAttribute('src'), 'data:image/png;base64,iVBORw0KGgo=');
+    assert.equal(imgs[0].getAttribute('alt'), 'chart');
+    assert.equal(imgs[0].getAttribute('onerror'), null);
+    assert.equal(imgs[1].getAttribute('src'), null, `${engine.name}: rejects data:text/html,<script>1</script>`);
+    assert.equal(imgs[2].getAttribute('src'), null, `${engine.name}: rejects data:text/html,evil`);
+
+    // Links: https: and #section allowed, command: rejected under CUSTOM_BLOCK_HTML_POLICY
+    const links = engine.queryAll(target, 'a');
+    assert.equal(links.length, 3);
+    assert.equal(links[0].getAttribute('href'), 'https://example.com/docs');
+    assert.equal(links[0].getAttribute('rel'), 'noopener noreferrer');
+    assert.equal(links[0].getAttribute('target'), null);
+    assert.equal(links[0].getAttribute('onclick'), null);
+    assert.equal(links[1].getAttribute('href'), '#section');
+    assert.equal(links[1].getAttribute('rel'), 'noopener noreferrer');
+    assert.equal(links[1].getAttribute('target'), null);
+    assert.equal(links[2].getAttribute('href'), null);
+  }
+});
+
+test('HOVER_HTML_POLICY enforces hover defaults via renderSanitizedHtml', () => {
+  const html =
+    '<div class="ignored" style="color:var(--vscode-foreground);position:fixed">' +
+    '<img src="data:image/png;base64,iVBORw0KGgo=" alt="no">' +
+    '<a href="https://example.com">ext</a>' +
+    '<a href="#section">rel</a>' +
+    '<a href="command:vern.open">cmd</a>' +
+    '</div>';
+
+  for (const engine of createSanitizeEngines()) {
+    const target = engine.createTarget();
+    renderSanitizedHtml(target, html, HOVER_HTML_POLICY);
+
+    const div = engine.queryAll(target, 'div')[0];
+    assert.equal(div.getAttribute('class'), null);
+    assert.equal(div.getAttribute('style'), 'color:var(--vscode-foreground)');
+    assert.equal(engine.queryAll(target, 'img').length, 0);
+
+    const links = engine.queryAll(target, 'a');
+    assert.equal(links[0].getAttribute('href'), 'https://example.com');
+    assert.equal(links[0].getAttribute('target'), '_blank');
+    assert.equal(links[0].getAttribute('rel'), 'noopener noreferrer');
+    assert.equal(links[1].getAttribute('href'), null);
+    assert.equal(links[2].getAttribute('href'), null);
+  }
 });
