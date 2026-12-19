@@ -277,10 +277,28 @@ export function shouldRequestLiveFlush(opts: {
   );
 }
 
-export function getCustomTabUri(input: unknown, expectedViewType: string): string | undefined {
+export const FWMD_LIVE_VIEW_TYPE = 'fwmd.liveEditor';
+export const FWMD_LIVE_MARKDOWN_VIEW_TYPE = 'fwmd.liveEditorMarkdown';
+
+export function isFwmdCustomViewType(viewType: unknown): boolean {
+  return viewType === FWMD_LIVE_VIEW_TYPE || viewType === FWMD_LIVE_MARKDOWN_VIEW_TYPE;
+}
+
+export function pickLiveViewType(uri: { path?: string; fsPath?: string }): string {
+  const pathStr = (uri.path || uri.fsPath || '').toLowerCase();
+  return pathStr.endsWith('.fw.md') ? FWMD_LIVE_VIEW_TYPE : FWMD_LIVE_MARKDOWN_VIEW_TYPE;
+}
+
+export function getCustomTabUri(
+  input: unknown,
+  expectedViewType: string | readonly string[],
+): string | undefined {
   if (!input || typeof input !== 'object') return undefined;
   const candidate = input as { viewType?: unknown; uri?: { toString(): string } };
-  if (candidate.viewType === expectedViewType && candidate.uri) {
+  const matches = Array.isArray(expectedViewType)
+    ? typeof candidate.viewType === 'string' && expectedViewType.includes(candidate.viewType)
+    : candidate.viewType === expectedViewType;
+  if (matches && candidate.uri) {
     return candidate.uri.toString();
   }
   return undefined;

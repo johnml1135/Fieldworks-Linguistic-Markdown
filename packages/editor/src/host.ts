@@ -117,6 +117,7 @@ export interface FwmdEditorHost {
   getCodeActions?(mdFrom: number, mdTo: number): Promise<EditorCodeAction[]> | EditorCodeAction[];
   openPicker?(req: PickerRequest): Promise<PickerResult | null>;
   renderCustomBlock?: CustomBlockRenderer;
+  ignoreDiagnosticSourcesInVernacular?: readonly string[];
   onError?(error: { reason: string; message: string; line?: number }): void;
   onReady?(editor: FwmdEditor): void;
   onRequestNativeSource?(): void;
@@ -131,6 +132,7 @@ export interface FwmdEditor {
   openMenuSearch(): void;
   setFormatRowOpen(open: boolean): void;
   setWritingSystems(ws: Record<string, WritingSystemOverride>): void;
+  setIgnoreDiagnosticSourcesInVernacular?(sources: readonly string[]): void;
   setDiagnostics(diagnostics: EditorDiagnostic[], version?: number): void;
   revealRange(mdFrom: number, mdTo?: number): void;
   applyEdits(edits: TextChange[]): void;

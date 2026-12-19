@@ -20,7 +20,8 @@
   ],
   "activationEvents": [
     "onLanguage:markdown",
-    "onCustomEditor:fwmd.liveEditor"
+    "onCustomEditor:fwmd.liveEditor",
+    "onCustomEditor:fwmd.liveEditorMarkdown"
   ],
   "main": "./dist/extension.cjs",
   "contributes": {
@@ -28,11 +29,18 @@
       {
         "viewType": "fwmd.liveEditor",
         "displayName": "FieldWorks Markdown Editor",
-        "priority": "option",
+        "priority": "default",
         "selector": [
           {
             "filenamePattern": "*.fw.md"
-          },
+          }
+        ]
+      },
+      {
+        "viewType": "fwmd.liveEditorMarkdown",
+        "displayName": "FieldWorks Markdown Rich Text Editor",
+        "priority": "option",
+        "selector": [
           {
             "filenamePattern": "*.md"
           }
@@ -42,7 +50,7 @@
     "commands": [
       {
         "command": "fwmd.openLive",
-        "title": "FieldWorks Markdown: Open in Live Editor",
+        "title": "Edit file with Rich Text Editor",
         "icon": "$(edit)"
       },
       {
@@ -71,39 +79,39 @@
       "editor/title": [
         {
           "command": "fwmd.openLive",
-          "when": "resourceLangId == markdown && activeCustomEditorId != fwmd.liveEditor",
+          "when": "resourceLangId == markdown && activeCustomEditorId != fwmd.liveEditor && activeCustomEditorId != fwmd.liveEditorMarkdown",
           "group": "navigation"
         },
         {
           "command": "fwmd.openText",
-          "when": "activeCustomEditorId == fwmd.liveEditor",
+          "when": "activeCustomEditorId == fwmd.liveEditor || activeCustomEditorId == fwmd.liveEditorMarkdown",
           "group": "navigation"
         }
       ],
       "commandPalette": [
         {
           "command": "fwmd.openLive",
-          "when": "resourceLangId == markdown"
+          "when": "resourceLangId == markdown || resourceExtname == .md || resourceExtname == .fwmd"
         },
         {
           "command": "fwmd.openText",
-          "when": "activeCustomEditorId == fwmd.liveEditor"
+          "when": "activeCustomEditorId == fwmd.liveEditor || activeCustomEditorId == fwmd.liveEditorMarkdown"
         },
         {
           "command": "fwmd.toggleVernacular",
-          "when": "activeCustomEditorId == fwmd.liveEditor"
+          "when": "activeCustomEditorId == fwmd.liveEditor || activeCustomEditorId == fwmd.liveEditorMarkdown"
         },
         {
           "command": "fwmd.toggleAnalysis",
-          "when": "activeCustomEditorId == fwmd.liveEditor"
+          "when": "activeCustomEditorId == fwmd.liveEditor || activeCustomEditorId == fwmd.liveEditorMarkdown"
         },
         {
           "command": "fwmd.exitSpan",
-          "when": "activeCustomEditorId == fwmd.liveEditor"
+          "when": "activeCustomEditorId == fwmd.liveEditor || activeCustomEditorId == fwmd.liveEditorMarkdown"
         },
         {
           "command": "fwmd.insertGloss",
-          "when": "activeCustomEditorId == fwmd.liveEditor"
+          "when": "activeCustomEditorId == fwmd.liveEditor || activeCustomEditorId == fwmd.liveEditorMarkdown"
         }
       ]
     },
@@ -119,6 +127,16 @@
             "maximum": 5
           },
           "description": "Font size scale multipliers keyed by BCP 47 language tag for the live editor (e.g., { \"ar\": 1.25 })."
+        },
+        "fwmd.ignoreSpellcheckSourcesInVernacular": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "cSpell"
+          ],
+          "description": "Diagnostic sources (such as cSpell) to hide on vernacular, gloss, front-matter, and non-analysis-script spans in the Rich Text Editor."
         }
       }
     },

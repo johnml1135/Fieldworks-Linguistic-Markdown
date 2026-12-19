@@ -30,10 +30,12 @@ export type HostToWebview =
       diagnosticsVersion: number;
       customBlockLanguages?: string[];
       nativeSource?: boolean;
+      ignoreDiagnosticSourcesInVernacular?: string[];
     }
   | { type: 'setText'; text: string; editable?: boolean }
   | { type: 'setEditable'; editable: boolean }
   | { type: 'setWritingSystems'; writingSystems: Record<string, WritingSystemOverride> }
+  | { type: 'setIgnoreDiagnosticSources'; sources: string[] }
   | { type: 'setDiagnostics'; diagnostics: EditorDiagnostic[]; version: number }
   | { type: 'revealRange'; from: number; to: number }
   | { type: 'command'; command: LiveEditorCommand }

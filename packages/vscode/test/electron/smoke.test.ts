@@ -102,4 +102,60 @@ suite('FWMD VS Code Electron smoke', () => {
     d2.dispose();
     d3.dispose();
   });
+
+  test('auto-opens *.fw.md in Rich Text Editor, leaves plain *.md in text editor, and opens plain *.md via fwmd.openLive', async () => {
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+    const fwMdUri = vscode.Uri.file(path.join(workspaceRoot, 'sample.fw.md'));
+    await vscode.commands.executeCommand('vscode.open', fwMdUri);
+    const fwMdTab = await waitFor(() => {
+      for (const group of vscode.window.tabGroups.all) {
+        for (const tab of group.tabs) {
+          if (
+            tab.input instanceof vscode.TabInputCustom &&
+            tab.input.viewType === 'fwmd.liveEditor' &&
+            tab.input.uri.fsPath === fwMdUri.fsPath
+          ) {
+            return tab.input;
+          }
+        }
+      }
+      return undefined;
+    });
+    assert.strictEqual(fwMdTab.uri.fsPath, fwMdUri.fsPath);
+
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+
+    const plainUri = vscode.Uri.file(path.join(workspaceRoot, 'plain.md'));
+    await vscode.commands.executeCommand('vscode.open', plainUri);
+    const plainTextTab = await waitFor(() => {
+      for (const group of vscode.window.tabGroups.all) {
+        for (const tab of group.tabs) {
+          if (tab.input instanceof vscode.TabInputText && tab.input.uri.fsPath === plainUri.fsPath) {
+            return tab.input;
+          }
+        }
+      }
+      return undefined;
+    });
+    assert.strictEqual(plainTextTab.uri.fsPath, plainUri.fsPath);
+
+    await vscode.commands.executeCommand('fwmd.openLive', plainUri);
+    const plainLiveTab = await waitFor(() => {
+      for (const group of vscode.window.tabGroups.all) {
+        for (const tab of group.tabs) {
+          if (
+            tab.input instanceof vscode.TabInputCustom &&
+            (tab.input.viewType === 'fwmd.liveEditor' ||
+              tab.input.viewType === 'fwmd.liveEditorMarkdown') &&
+            tab.input.uri.fsPath === plainUri.fsPath
+          ) {
+            return tab.input;
+          }
+        }
+      }
+      return undefined;
+    });
+    assert.strictEqual(plainLiveTab.uri.fsPath, plainUri.fsPath);
+  });
 });

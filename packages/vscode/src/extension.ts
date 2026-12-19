@@ -1,7 +1,12 @@
 import * as vscode from 'vscode';
 import type { FwmdApi } from './api.js';
 import { FwmdDiagnostics } from './diagnostics.js';
-import { FWMD_LIVE_VIEW_TYPE, FwmdCustomEditorProvider } from './live-editor.js';
+import {
+  FWMD_LIVE_MARKDOWN_VIEW_TYPE,
+  FWMD_LIVE_VIEW_TYPE,
+  FwmdCustomEditorProvider,
+  pickLiveViewType,
+} from './live-editor.js';
 import { CustomBlockRegistry, PickerRegistry } from './live-registries.js';
 import { hasFwmdMarker } from './marker.js';
 import { createFwmdMarkdownExtender } from './preview.js';
@@ -33,6 +38,14 @@ function getFontSizeScales(): Record<string, unknown> | undefined {
   return vscode.workspace.getConfiguration('fwmd').get<Record<string, unknown>>('fontSizeScales');
 }
 
+function getIgnoreSpellcheckSourcesInVernacular(): string[] {
+  const raw = vscode.workspace
+    .getConfiguration('fwmd')
+    .get<unknown>('ignoreSpellcheckSourcesInVernacular');
+  if (!Array.isArray(raw)) return ['cSpell'];
+  return raw.filter((item): item is string => typeof item === 'string');
+}
+
 export function activate(context: vscode.ExtensionContext): FwmdApi {
   const registry = new WsRegistry();
   const pickerRegistry = new PickerRegistry();
@@ -60,6 +73,7 @@ export function activate(context: vscode.ExtensionContext): FwmdApi {
     extensionUri: context.extensionUri,
     getWritingSystems: (docUri) =>
       applyFontSizeScales(registry.getOverrides(docUri), getFontSizeScales()),
+    getIgnoreDiagnosticSourcesInVernacular: getIgnoreSpellcheckSourcesInVernacular,
     pickerRegistry,
     customBlockRegistry,
     statusBarItem,
@@ -79,15 +93,24 @@ export function activate(context: vscode.ExtensionContext): FwmdApi {
     if (e.affectsConfiguration('fwmd.fontSizeScales')) {
       liveEditor.refreshWritingSystems();
     }
+    if (e.affectsConfiguration('fwmd.ignoreSpellcheckSourcesInVernacular')) {
+      liveEditor.refreshIgnoreDiagnosticSources();
+    }
   });
 
+  const providerOptions = {
+    webviewOptions: { retainContextWhenHidden: true },
+    supportsMultipleEditorsPerDocument: true,
+  };
   const providerSub = vscode.window.registerCustomEditorProvider(
     FWMD_LIVE_VIEW_TYPE,
     liveEditor,
-    {
-      webviewOptions: { retainContextWhenHidden: true },
-      supportsMultipleEditorsPerDocument: true,
-    },
+    providerOptions,
+  );
+  const providerMarkdownSub = vscode.window.registerCustomEditorProvider(
+    FWMD_LIVE_MARKDOWN_VIEW_TYPE,
+    liveEditor,
+    providerOptions,
   );
 
   const commandSubs: vscode.Disposable[] = [
@@ -97,7 +120,7 @@ export function activate(context: vscode.ExtensionContext): FwmdApi {
           ? arg
           : vscode.window.activeTextEditor?.document.uri ?? activeTabUri();
       if (!target) return;
-      await vscode.commands.executeCommand('vscode.openWith', target, FWMD_LIVE_VIEW_TYPE);
+      await vscode.commands.executeCommand('vscode.openWith', target, pickLiveViewType(target));
     }),
     vscode.commands.registerCommand('fwmd.openText', openAsText),
     vscode.commands.registerCommand('fwmd.toggleVernacular', () => {
@@ -141,6 +164,7 @@ export function activate(context: vscode.ExtensionContext): FwmdApi {
     statusBarItem,
     liveEditor,
     providerSub,
+    providerMarkdownSub,
     ...commandSubs,
   );
 

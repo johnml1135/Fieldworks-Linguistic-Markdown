@@ -61,7 +61,11 @@ import {
   getFirstBodyBlock,
   setCurrentSourceModeMeta,
 } from './plugins/current-source.js';
-import { diagnosticsPlugin, setDiagnosticsMeta } from './plugins/diagnostics.js';
+import {
+  diagnosticsPlugin,
+  setDiagnosticsMeta,
+  setIgnoreDiagnosticSourcesMeta,
+} from './plugins/diagnostics.js';
 import { exampleNumbersPlugin } from './plugins/example-numbers.js';
 import { slashMenuPlugin } from './plugins/slash-menu.js';
 import {
@@ -239,6 +243,7 @@ export interface EditorStateOptions {
   setEditorMode?: (mode: EditorMode) => void;
   onExitCurrentToRich?: () => void;
   withUiPlugins?: boolean;
+  ignoreDiagnosticSourcesInVernacular?: readonly string[];
   getHover?: FwmdEditorHost['getHover'];
   onHoverCommand?: FwmdEditorHost['onHoverCommand'];
   getCodeActions?: FwmdEditorHost['getCodeActions'];
@@ -285,6 +290,8 @@ export function createFwmdEditorState(
       : []),
     diagnosticsPlugin({
       getSourceMap: options.getSourceMap,
+      getHostWs: options.getHostWs,
+      ignoreDiagnosticSourcesInVernacular: options.ignoreDiagnosticSourcesInVernacular,
       isEditable: editableFn,
       getHover: options.getHover,
       onHoverCommand: options.onHoverCommand,
@@ -330,6 +337,9 @@ export function createFwmdEditor(
   let isEditable = host.editable !== false;
   let mode: EditorMode = host.mode ?? 'rich';
   let hostWs: Record<string, WritingSystemOverride> = { ...(host.writingSystems || {}) };
+  let ignoreDiagSources: readonly string[] = [
+    ...(host.ignoreDiagnosticSourcesInVernacular || []),
+  ];
   let version = 0;
   let destroyed = false;
 
@@ -443,6 +453,7 @@ export function createFwmdEditor(
       setEditorMode: (next) => editor.setMode(next),
       onExitCurrentToRich: () => editor.setMode('rich'),
       withUiPlugins: true,
+      ignoreDiagnosticSourcesInVernacular: ignoreDiagSources,
       getHover: host.getHover,
       onHoverCommand: host.onHoverCommand,
       getCodeActions: host.getCodeActions,
@@ -753,6 +764,14 @@ export function createFwmdEditor(
       hostWs = { ...ws };
       if (view) {
         view.dispatch(view.state.tr.setMeta(setWritingSystemsMeta, hostWs));
+      }
+    },
+
+    setIgnoreDiagnosticSourcesInVernacular(sources: readonly string[]): void {
+      if (destroyed) return;
+      ignoreDiagSources = [...sources];
+      if (view) {
+        view.dispatch(view.state.tr.setMeta(setIgnoreDiagnosticSourcesMeta, ignoreDiagSources));
       }
     },
 

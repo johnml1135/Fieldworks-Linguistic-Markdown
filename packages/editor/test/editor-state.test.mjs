@@ -24,6 +24,7 @@ import {
   serializeFwmd,
   setCurrentSourceModeMeta,
   setDiagnosticsMeta,
+  setIgnoreDiagnosticSourcesMeta,
   setWritingSystemsMeta,
   toggleWritingSystem,
   wsDecorationsPlugin,
@@ -818,4 +819,108 @@ test('regression 7: current-source falls back to first body block when cursor st
   const ps = currentSourcePluginKey.getState(state);
   assert.equal(ps?.activeBlock?.index, 1);
   assert.equal(ps?.activeBlock?.node.textContent, 'Body paragraph.');
+});
+
+test('diagnosticsPlugin suppresses cSpell in vernacular/gloss/front-matter/non-analysis spans while keeping English prose and Vern spell/fwmd', () => {
+  const src = [
+    '---',
+    'fwmd: 1',
+    'vernacular: ta',
+    'analysis: en',
+    '---',
+    '',
+    'English teh typo and marked [உலகத்தை]{.v} and bare உலகத்தை word.',
+    '',
+    '```{.gloss #g1}',
+    '\\tx-ta  உலகத்தை',
+    '\\mb-ta  உலகத்-தை',
+    '\\ge-en  world-ACC',
+    '```',
+    '',
+    '::: {lang=ta}',
+    '',
+    'தமிழ் உரை.',
+    '',
+    ':::',
+  ].join('\n');
+
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = createFwmdEditorState(parsed.doc, {
+    ignoreDiagnosticSourcesInVernacular: ['cSpell'],
+  });
+
+  const mdRangeFor = (needle, occurrence = 1) => {
+    let idx = -1;
+    let from = 0;
+    for (let k = 0; k < occurrence; k++) {
+      idx = src.indexOf(needle, from);
+      assert.ok(idx >= 0, `expected "${needle}" (#${occurrence}) in src`);
+      from = idx + needle.length;
+    }
+    return { from: idx, to: idx + needle.length };
+  };
+
+  const rTypo = mdRangeFor('teh');
+  const rMarkedTa = mdRangeFor('உலகத்தை', 1);
+  const rBareTa = mdRangeFor('உலகத்தை', 2);
+  const rGloss = mdRangeFor('உலகத்-தை');
+  const rFm = mdRangeFor('vernacular: ta');
+  const rDivTa = mdRangeFor('தமிழ்');
+
+  const diags = [
+    { id: 'c1', severity: 'info', message: '"teh": Unknown word.', source: 'cSpell', ...rTypo },
+    { id: 'c2', severity: 'info', message: '"உலகத்தை": Unknown word.', source: 'cSpell', ...rMarkedTa },
+    { id: 'c3', severity: 'info', message: '"உலகத்தை": Unknown word.', source: 'cSpell', ...rBareTa },
+    { id: 'c4', severity: 'info', message: '"உலகத்-தை": Unknown word.', source: 'cSpell', ...rGloss },
+    { id: 'c5', severity: 'info', message: '"vernacular": Unknown word.', source: 'cSpell', ...rFm },
+    { id: 'c6', severity: 'info', message: '"தமிழ்": Unknown word.', source: 'cSpell', ...rDivTa },
+    { id: 'v1', severity: 'warning', message: 'Check Tamil spelling.', source: 'Vern spell', ...rMarkedTa },
+    {
+      id: 'f1',
+      severity: 'error',
+      code: 'fwmd.lang.invalid-tag',
+      message: 'Bad tag.',
+      source: 'fwmd',
+      ...rMarkedTa,
+    },
+  ];
+
+  state = state.apply(
+    state.tr.setMeta(setDiagnosticsMeta, {
+      diagnostics: diags,
+      version: 1,
+      sourceMap: parsed.sourceMap,
+    }),
+  );
+
+  const activeIds = () =>
+    diagnosticsPluginKey
+      .getState(state)
+      .decorations.find()
+      .map((d) => d.spec?.diagnostic?.id)
+      .sort();
+
+  assert.deepEqual(
+    activeIds(),
+    ['c1', 'f1', 'v1'],
+    'cSpell must stay on English typo (c1) and be suppressed on vernacular/gloss/front_matter/div/bare Tamil; Vern spell & fwmd never suppressed',
+  );
+
+  // Verify getDiagnosticsAtPos on [உலகத்தை]{.v} omits cSpell and keeps Vern spell + fwmd
+  const markedPm = parsed.sourceMap.mdRangeToPm(rMarkedTa.from, rMarkedTa.to);
+  const atMarked = getDiagnosticsAtPos(state, markedPm.from, markedPm.to).map(
+    (d) => d.diagnostic.id,
+  );
+  assert.deepEqual(atMarked.sort(), ['f1', 'v1']);
+
+  // Live config update: disabling suppression restores cSpell squiggles cleanly
+  state = state.apply(state.tr.setMeta(setIgnoreDiagnosticSourcesMeta, []));
+  assert.deepEqual(activeIds(), ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'f1', 'v1']);
+
+  // Re-enabling (case-insensitive) suppresses them again
+  state = state.apply(state.tr.setMeta(setIgnoreDiagnosticSourcesMeta, ['CSPELL']));
+  assert.deepEqual(activeIds(), ['c1', 'f1', 'v1']);
 });

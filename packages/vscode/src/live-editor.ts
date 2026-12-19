@@ -9,19 +9,23 @@ import type {
 } from '@fwmd/editor';
 import * as vscode from 'vscode';
 import {
+  FWMD_LIVE_MARKDOWN_VIEW_TYPE,
+  FWMD_LIVE_VIEW_TYPE,
   type CustomBlockRegistry,
   FlushEpochGuard,
   type PickerRegistry,
   computeMinimalTextChange,
   getCustomTabUri,
   isDiagnosticRevealSelection,
+  isFwmdCustomViewType,
+  pickLiveViewType,
   shouldRequestLiveFlush,
 } from './live-registries.js';
 import { buildWebviewHtml } from './webview-html.js';
 import { extractHoverInfo } from './hover-extract.js';
 import type { HostToWebview, LiveEditorCommand, WebviewToHost } from './webview-protocol.js';
 
-export const FWMD_LIVE_VIEW_TYPE = 'fwmd.liveEditor';
+export { FWMD_LIVE_MARKDOWN_VIEW_TYPE, FWMD_LIVE_VIEW_TYPE, isFwmdCustomViewType, pickLiveViewType };
 
 const DEBOUNCE_MS = 250;
 const SAVE_FLUSH_TIMEOUT_MS = 1_000;
@@ -148,6 +152,7 @@ class LiveSession {
     readonly panel: vscode.WebviewPanel,
     readonly deps: {
       getWritingSystems: (docUri: string) => Record<string, WritingSystemOverride>;
+      getIgnoreDiagnosticSourcesInVernacular?: () => string[];
       pickerRegistry: PickerRegistry;
       customBlockRegistry: CustomBlockRegistry;
       onActiveWsUpdate: (session: LiveSession) => void;
@@ -189,6 +194,8 @@ class LiveSession {
           diagnosticsVersion: 0,
           customBlockLanguages: this.deps.customBlockRegistry.languages(),
           nativeSource: true,
+          ignoreDiagnosticSourcesInVernacular:
+            this.deps.getIgnoreDiagnosticSourcesInVernacular?.() ?? ['cSpell'],
         });
         this.deps.onVisibilityUpdate();
         break;
@@ -375,6 +382,14 @@ class LiveSession {
     });
   }
 
+  sendIgnoreDiagnosticSources(): void {
+    if (!this.ready || this.disposed) return;
+    this.post({
+      type: 'setIgnoreDiagnosticSources',
+      sources: this.deps.getIgnoreDiagnosticSourcesInVernacular?.() ?? ['cSpell'],
+    });
+  }
+
   sendDiagnostics(): void {
     if (!this.ready || this.disposed) return;
     const hasPendingLocal = this.#latestWebviewVersion > this.#appliedWebviewVersion;
@@ -556,6 +571,7 @@ class LiveSession {
 export interface FwmdLiveEditorDeps {
   extensionUri: vscode.Uri;
   getWritingSystems: (docUri: string) => Record<string, WritingSystemOverride>;
+  getIgnoreDiagnosticSourcesInVernacular?: () => string[];
   pickerRegistry: PickerRegistry;
   customBlockRegistry: CustomBlockRegistry;
   statusBarItem: vscode.StatusBarItem;
@@ -633,6 +649,7 @@ export class FwmdCustomEditorProvider
 
     const session = new LiveSession(document, panel, {
       getWritingSystems: this.#deps.getWritingSystems,
+      getIgnoreDiagnosticSourcesInVernacular: this.#deps.getIgnoreDiagnosticSourcesInVernacular,
       pickerRegistry: this.#deps.pickerRegistry,
       customBlockRegistry: this.#deps.customBlockRegistry,
       onActiveWsUpdate: (s) => {
@@ -724,6 +741,14 @@ export class FwmdCustomEditorProvider
     }
   }
 
+  refreshIgnoreDiagnosticSources(): void {
+    for (const list of this.#sessions.values()) {
+      for (const session of list) {
+        session.sendIgnoreDiagnosticSources();
+      }
+    }
+  }
+
   allowTextEditor(uri: vscode.Uri): void {
     this.#textAllowed.set(uri.toString(), Date.now() + 5_000);
   }
@@ -756,7 +781,7 @@ export class FwmdCustomEditorProvider
     const activeInput = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
     const uriKey =
       activeInput instanceof vscode.TabInputCustom
-        ? getCustomTabUri(activeInput, FWMD_LIVE_VIEW_TYPE)
+        ? getCustomTabUri(activeInput, [FWMD_LIVE_VIEW_TYPE, FWMD_LIVE_MARKDOWN_VIEW_TYPE])
         : undefined;
     if (uriKey) {
       return this.#sessions.get(uriKey)?.at(-1);
@@ -830,11 +855,16 @@ export class FwmdCustomEditorProvider
       .find(
         (t) =>
           t.input instanceof vscode.TabInputCustom &&
-          t.input.viewType === FWMD_LIVE_VIEW_TYPE &&
+          isFwmdCustomViewType(t.input.viewType) &&
           t.input.uri.toString() === key,
       );
     if (!liveTab) return;
     if ((this.#textAllowed.get(key) ?? 0) > Date.now()) return;
+
+    const liveViewType =
+      liveTab.input instanceof vscode.TabInputCustom
+        ? liveTab.input.viewType
+        : pickLiveViewType(editor.document.uri);
 
     const matched = await this.#waitForDiagnosticSelection(editor);
     if (!matched) return;
@@ -864,7 +894,7 @@ export class FwmdCustomEditorProvider
             viewColumn: textTab.group.viewColumn,
             preserveFocus: false,
           });
-          await vscode.commands.executeCommand('reopenActiveEditorWith', FWMD_LIVE_VIEW_TYPE);
+          await vscode.commands.executeCommand('reopenActiveEditorWith', liveViewType);
           replaced = true;
         } catch {
           replaced = false;
@@ -874,7 +904,7 @@ export class FwmdCustomEditorProvider
         revealedSession =
           (await this.#waitForLiveSessionInColumn(key, textTab.group.viewColumn)) ?? targetSession;
       } else {
-        await vscode.commands.executeCommand('vscode.openWith', editor.document.uri, FWMD_LIVE_VIEW_TYPE, {
+        await vscode.commands.executeCommand('vscode.openWith', editor.document.uri, liveViewType, {
           viewColumn: liveColumn,
         });
       }
@@ -882,7 +912,7 @@ export class FwmdCustomEditorProvider
       if (textTab) {
         await vscode.window.tabGroups.close(textTab);
       }
-      await vscode.commands.executeCommand('vscode.openWith', editor.document.uri, FWMD_LIVE_VIEW_TYPE, {
+      await vscode.commands.executeCommand('vscode.openWith', editor.document.uri, liveViewType, {
         viewColumn: liveColumn,
       });
     }

@@ -15,6 +15,7 @@ test('package.json declares Phase 1 and Phase 2 extension metadata with zero ext
   assert.equal(pkg.dependencies['markdown-it-fwmd'], '0.2.0');
   assert.ok(pkg.activationEvents.includes('onLanguage:markdown'));
   assert.ok(pkg.activationEvents.includes('onCustomEditor:fwmd.liveEditor'));
+  assert.ok(pkg.activationEvents.includes('onCustomEditor:fwmd.liveEditorMarkdown'));
 
   assert.equal(pkg.contributes['markdown.markdownItPlugins'], true);
   assert.deepEqual(pkg.contributes['markdown.previewStyles'], ['./media/fwmd-preview.css']);
@@ -33,8 +34,14 @@ test('package.json declares Phase 1 and Phase 2 extension metadata with zero ext
     {
       viewType: 'fwmd.liveEditor',
       displayName: 'FieldWorks Markdown Editor',
+      priority: 'default',
+      selector: [{ filenamePattern: '*.fw.md' }],
+    },
+    {
+      viewType: 'fwmd.liveEditorMarkdown',
+      displayName: 'FieldWorks Markdown Rich Text Editor',
       priority: 'option',
-      selector: [{ filenamePattern: '*.fw.md' }, { filenamePattern: '*.md' }],
+      selector: [{ filenamePattern: '*.md' }],
     },
   ]);
 
@@ -47,8 +54,21 @@ test('package.json declares Phase 1 and Phase 2 extension metadata with zero ext
     'fwmd.exitSpan',
     'fwmd.insertGloss',
   ]);
+  const openLiveCmd = pkg.contributes.commands.find((c) => c.command === 'fwmd.openLive');
+  assert.equal(openLiveCmd?.title, 'Edit file with Rich Text Editor');
+
+  const openLivePalette = pkg.contributes.menus.commandPalette.find(
+    (m) => m.command === 'fwmd.openLive',
+  );
+  assert.equal(
+    openLivePalette?.when,
+    'resourceLangId == markdown || resourceExtname == .md || resourceExtname == .fwmd',
+  );
 
   assert.equal(pkg.contributes.configuration.properties['fwmd.fontSizeScales'].type, 'object');
+  const ignoreCfg = pkg.contributes.configuration.properties['fwmd.ignoreSpellcheckSourcesInVernacular'];
+  assert.equal(ignoreCfg.type, 'array');
+  assert.deepEqual(ignoreCfg.default, ['cSpell']);
   assert.ok(Array.isArray(pkg.contributes.menus['editor/title']));
   assert.ok(Array.isArray(pkg.contributes.menus.commandPalette));
 });
