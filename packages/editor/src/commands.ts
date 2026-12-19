@@ -305,6 +305,17 @@ export function setLink(href: string, title?: string): Command {
     if (!$from.parent.inlineContent) return false;
 
     const existingRange = empty ? findContiguousMarkRange(state, linkType) : null;
+    let existingMark = existingRange?.mark ?? null;
+    if (!existingMark && !empty) {
+      state.doc.nodesBetween(from, to, (node) => {
+        if (existingMark) return false;
+        const found = node.marks.find((m) => m.type === linkType);
+        if (found) {
+          existingMark = found;
+          return false;
+        }
+      });
+    }
     let baseAttrs: Record<string, unknown> = {
       href: cleanHref,
       title: title ?? null,
@@ -313,11 +324,11 @@ export function setLink(href: string, title?: string): Command {
       guid: null,
       extraAttrs: [],
     };
-    if (existingRange) {
+    if (existingMark) {
       baseAttrs = {
-        ...existingRange.mark.attrs,
+        ...existingMark.attrs,
         href: cleanHref,
-        title: title ?? existingRange.mark.attrs.title ?? null,
+        title: title ?? existingMark.attrs.title ?? null,
       };
     }
 

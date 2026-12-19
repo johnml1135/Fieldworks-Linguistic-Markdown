@@ -587,3 +587,401 @@ test('current-source plugin: same-length edits produce distinct widget keys and 
   assert.ok(w2, 'expected widget decoration for bar');
   assert.notEqual(w1.spec.key, w2.spec.key, 'same-length edits must produce distinct widget keys');
 });
+
+// ---------------------------------------------------------------------------
+// buildFwmdInputRules() & buildFwmdKeymap() pure-state tests
+// ---------------------------------------------------------------------------
+
+function typeTextWithInputRules(initialState, text) {
+  let state = initialState;
+  const irPlugin = state.plugins.find((p) => p.spec.isInputRules);
+  assert.ok(irPlugin, 'expected inputRules plugin in createFwmdEditorState');
+  const mockView = {
+    get state() {
+      return state;
+    },
+    dispatch(tr) {
+      state = state.apply(tr);
+    },
+    composing: false,
+  };
+  for (const ch of text) {
+    const { from, to } = state.selection;
+    const handled = irPlugin.props.handleTextInput(mockView, from, to, ch);
+    if (!handled) {
+      state = state.apply(state.tr.insertText(ch, from, to));
+    }
+  }
+  return state;
+}
+
+function pressFwmdKey(initialState, { key, keyCode, mod = false, shift = false, alt = false }) {
+  let state = initialState;
+  const keymapPlugin = state.plugins.find((p) => typeof p.props?.handleKeyDown === 'function');
+  assert.ok(keymapPlugin, 'expected buildFwmdKeymap plugin in createFwmdEditorState');
+  const mockView = {
+    get state() {
+      return state;
+    },
+    dispatch(tr) {
+      state = state.apply(tr);
+    },
+  };
+  const event = {
+    key,
+    keyCode,
+    ctrlKey: mod,
+    metaKey: false,
+    shiftKey: shift,
+    altKey: alt,
+  };
+  const handled = Boolean(keymapPlugin.props.handleKeyDown(mockView, event));
+  return { handled, state };
+}
+
+test('buildFwmdInputRules: block rules (#, ##, ###, >, -, 1., ```js, ---) transform at paragraph start', () => {
+  const emptyParsed = parseFwmd('');
+  assert.equal(emptyParsed.ok, true);
+  if (!emptyParsed.ok) return;
+
+  // # -> H1, ## -> H2, ### -> H3
+  for (const [prefix, level] of [
+    ['# ', 1],
+    ['## ', 2],
+    ['### ', 3],
+  ]) {
+    let state = createFwmdEditorState(emptyParsed.doc);
+    state = typeTextWithInputRules(state, `${prefix}Title`);
+    assert.equal(getActiveBlockType(state), `heading${level}`);
+    assert.equal(serializeFwmd(state.doc, emptyParsed).markdown, `${'#'.repeat(level)} Title`);
+  }
+
+  // > -> blockquote
+  {
+    let state = createFwmdEditorState(emptyParsed.doc);
+    state = typeTextWithInputRules(state, '> Quote');
+    assert.equal(getActiveBlockType(state), 'blockquote');
+    assert.equal(serializeFwmd(state.doc, emptyParsed).markdown, '> Quote');
+  }
+
+  // - -> bullet_list
+  {
+    let state = createFwmdEditorState(emptyParsed.doc);
+    state = typeTextWithInputRules(state, '- Item');
+    assert.equal(state.doc.child(0).type.name, 'bullet_list');
+    assert.equal(serializeFwmd(state.doc, emptyParsed).markdown, '- Item');
+  }
+
+  // 1. -> ordered_list
+  {
+    let state = createFwmdEditorState(emptyParsed.doc);
+    state = typeTextWithInputRules(state, '1. First');
+    assert.equal(state.doc.child(0).type.name, 'ordered_list');
+    assert.equal(state.doc.child(0).attrs.order, 1);
+    assert.equal(serializeFwmd(state.doc, emptyParsed).markdown, '1. First');
+  }
+
+  // ```js<space> -> code_block with info="js"
+  {
+    let state = createFwmdEditorState(emptyParsed.doc);
+    state = typeTextWithInputRules(state, '```js const x = 1;');
+    assert.equal(getActiveBlockType(state), 'code_block');
+    assert.equal(state.doc.child(0).attrs.info, 'js');
+    assert.equal(serializeFwmd(state.doc, emptyParsed).markdown, '```js\nconst x = 1;\n```');
+  }
+
+  // ---<space> -> horizontal_rule + following paragraph
+  {
+    let state = createFwmdEditorState(emptyParsed.doc);
+    state = typeTextWithInputRules(state, '--- After');
+    assert.equal(state.doc.child(0).type.name, 'horizontal_rule');
+    assert.equal(state.doc.child(1).type.name, 'paragraph');
+    assert.equal(serializeFwmd(state.doc, emptyParsed).markdown, '---\n\nAfter');
+  }
+});
+
+test('buildFwmdInputRules: inline mark rules (**bold**, *italic*, `code`, ~~strike~~) and code guards', () => {
+  const emptyParsed = parseFwmd('');
+  assert.equal(emptyParsed.ok, true);
+  if (!emptyParsed.ok) return;
+
+  // **bold**
+  {
+    let state = createFwmdEditorState(emptyParsed.doc);
+    state = typeTextWithInputRules(state, 'Say **bold** end');
+    assert.equal(serializeFwmd(state.doc, emptyParsed).markdown, 'Say **bold** end');
+    assert.equal(state.doc.textContent, 'Say bold end');
+  }
+
+  // *italic*
+  {
+    let state = createFwmdEditorState(emptyParsed.doc);
+    state = typeTextWithInputRules(state, 'Say *italic* end');
+    assert.equal(serializeFwmd(state.doc, emptyParsed).markdown, 'Say *italic* end');
+    assert.equal(state.doc.textContent, 'Say italic end');
+  }
+
+  // `code`
+  {
+    let state = createFwmdEditorState(emptyParsed.doc);
+    state = typeTextWithInputRules(state, 'Say `code` end');
+    assert.equal(serializeFwmd(state.doc, emptyParsed).markdown, 'Say `code` end');
+    assert.equal(state.doc.textContent, 'Say code end');
+  }
+
+  // ~~strike~~
+  {
+    let state = createFwmdEditorState(emptyParsed.doc);
+    state = typeTextWithInputRules(state, 'Say ~~strike~~ end');
+    assert.equal(serializeFwmd(state.doc, emptyParsed).markdown, 'Say ~~strike~~ end');
+    assert.equal(state.doc.textContent, 'Say strike end');
+  }
+
+  // Guard 1: mark input rules MUST NOT fire inside code_block
+  {
+    const cbParsed = parseFwmd('```js\n\n```');
+    assert.equal(cbParsed.ok, true);
+    if (!cbParsed.ok) return;
+    let state = createFwmdEditorState(cbParsed.doc);
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 1)));
+    state = typeTextWithInputRules(state, '**bold** *italic* ~~strike~~ `code`');
+    assert.equal(state.doc.child(0).type.name, 'code_block');
+    assert.equal(state.doc.child(0).textContent, '**bold** *italic* ~~strike~~ `code`');
+    let sawAnyMark = false;
+    state.doc.descendants((node) => {
+      if (node.isInline && node.marks.length > 0) sawAnyMark = true;
+    });
+    assert.equal(sawAnyMark, false);
+  }
+
+  // Guard 2: **bold**, *italic*, ~~strike~~ MUST NOT fire inside an inline code mark
+  {
+    const codeParsed = parseFwmd('`x`');
+    assert.equal(codeParsed.ok, true);
+    if (!codeParsed.ok) return;
+    let state = createFwmdEditorState(codeParsed.doc);
+    // Caret inside existing `x` code mark (pos 2 is after 'x', which carries code mark;
+    // explicitly add stored code mark so typing extends the code span).
+    state = state.apply(
+      state.tr
+        .setSelection(TextSelection.create(state.doc, 2))
+        .addStoredMark(fwmdSchema.marks.code.create()),
+    );
+    state = typeTextWithInputRules(state, ' **bold** *italic* ~~strike~~');
+    assert.equal(state.doc.textContent, 'x **bold** *italic* ~~strike~~');
+    state.doc.descendants((node) => {
+      if (node.isInline) {
+        assert.deepEqual(
+          node.marks.map((m) => m.type.name),
+          ['code'],
+          `Unexpected non-code mark on "${node.text}"`,
+        );
+      }
+    });
+  }
+});
+
+test('buildFwmdKeymap: inline marks, WS bindings, Escape guard, and undo/redo', () => {
+  const src = '---\nfwmd: 1\nvernacular: seh\nanalysis: en\n---\n\nhello world';
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = createFwmdEditorState(parsed.doc);
+  // front_matter size 1 + paragraph open 1 = pos 2
+  const helloFrom = 2;
+  const helloTo = helloFrom + 'hello'.length;
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, helloFrom, helloTo)));
+
+  // Mod-b, Mod-i, Mod-Shift-x
+  ({ state } = pressFwmdKey(state, { key: 'b', keyCode: 66, mod: true }));
+  assert.equal(isMarkActive(state, fwmdSchema.marks.strong), true);
+
+  ({ state } = pressFwmdKey(state, { key: 'i', keyCode: 73, mod: true }));
+  assert.equal(isMarkActive(state, fwmdSchema.marks.em), true);
+
+  ({ state } = pressFwmdKey(state, { key: 'X', keyCode: 88, mod: true, shift: true }));
+  assert.equal(isMarkActive(state, fwmdSchema.marks.strike), true);
+  assert.ok(serializeFwmd(state.doc, parsed).markdown.endsWith('***~~hello~~*** world'));
+
+  // Mod-` toggles code on (excludes strong/em/strike) and off
+  ({ state } = pressFwmdKey(state, { key: '`', keyCode: 192, mod: true }));
+  assert.equal(isMarkActive(state, fwmdSchema.marks.code), true);
+  assert.equal(isMarkActive(state, fwmdSchema.marks.strong), false);
+  assert.ok(serializeFwmd(state.doc, parsed).markdown.endsWith('`hello` world'));
+
+  ({ state } = pressFwmdKey(state, { key: '`', keyCode: 192, mod: true }));
+  assert.equal(isMarkActive(state, fwmdSchema.marks.code), false);
+
+  // Mod-Shift-v and Mod-Shift-a
+  ({ state } = pressFwmdKey(state, { key: 'V', keyCode: 86, mod: true, shift: true }));
+  assert.equal(getActiveWritingSystemFromState(state)?.via, 'v');
+  assert.ok(serializeFwmd(state.doc, parsed).markdown.endsWith('[hello]{.v} world'));
+
+  ({ state } = pressFwmdKey(state, { key: 'A', keyCode: 65, mod: true, shift: true }));
+  assert.equal(getActiveWritingSystemFromState(state)?.via, 'a');
+  assert.ok(serializeFwmd(state.doc, parsed).markdown.endsWith('[hello]{.a} world'));
+
+  // Escape with non-empty selection MUST return false and NOT break selection or WS mark
+  const escNonEmpty = pressFwmdKey(state, { key: 'Escape', keyCode: 27 });
+  assert.equal(escNonEmpty.handled, false);
+  state = escNonEmpty.state;
+  assert.equal(state.selection.empty, false);
+  assert.equal(getActiveWritingSystemFromState(state)?.via, 'a');
+
+  // Escape with collapsed caret inside WS span exits WS span
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, helloFrom + 2)));
+  assert.equal(getActiveWritingSystemFromState(state)?.via, 'a');
+  const escCollapsed = pressFwmdKey(state, { key: 'Escape', keyCode: 27 });
+  assert.equal(escCollapsed.handled, true);
+  state = escCollapsed.state;
+  assert.equal(getActiveWritingSystemFromState(state), null);
+
+  // Mod-Shift-Space also exits WS span
+  state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, helloFrom + 3)));
+  assert.equal(getActiveWritingSystemFromState(state)?.via, 'a');
+  const exitSpace = pressFwmdKey(state, { key: ' ', keyCode: 32, mod: true, shift: true });
+  assert.equal(exitSpace.handled, true);
+  state = exitSpace.state;
+  assert.equal(getActiveWritingSystemFromState(state), null);
+
+  // Mod-z (undo), Mod-y (redo), Mod-Shift-z (redo)
+  const beforeUndoMd = serializeFwmd(state.doc, parsed).markdown;
+  ({ state } = pressFwmdKey(state, { key: 'z', keyCode: 90, mod: true }));
+  assert.notEqual(serializeFwmd(state.doc, parsed).markdown, beforeUndoMd);
+
+  ({ state } = pressFwmdKey(state, { key: 'y', keyCode: 89, mod: true }));
+  assert.equal(serializeFwmd(state.doc, parsed).markdown, beforeUndoMd);
+
+  ({ state } = pressFwmdKey(state, { key: 'z', keyCode: 90, mod: true }));
+  assert.notEqual(serializeFwmd(state.doc, parsed).markdown, beforeUndoMd);
+
+  ({ state } = pressFwmdKey(state, { key: 'Z', keyCode: 90, mod: true, shift: true }));
+  assert.equal(serializeFwmd(state.doc, parsed).markdown, beforeUndoMd);
+});
+
+test('buildFwmdKeymap: headings, Shift-Enter, lists (Enter/Tab/Shift-Tab), tables (Tab/Shift-Tab), Mod-Shift-g', () => {
+  // Headings Mod-Alt-1..4 -> Mod-Alt-0
+  {
+    const parsed = parseFwmd('Alpha');
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    let state = createFwmdEditorState(parsed.doc);
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 2)));
+
+    for (const [digit, code] of [
+      ['1', 49],
+      ['2', 50],
+      ['3', 51],
+      ['4', 52],
+    ]) {
+      ({ state } = pressFwmdKey(state, { key: digit, keyCode: code, mod: true, alt: true }));
+      assert.equal(getActiveBlockType(state), `heading${digit}`);
+    }
+    ({ state } = pressFwmdKey(state, { key: '0', keyCode: 48, mod: true, alt: true }));
+    assert.equal(getActiveBlockType(state), 'paragraph');
+
+    // Shift-Enter in paragraph inserts hard_break
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 3))); // between l and p
+    const hbRes = pressFwmdKey(state, { key: 'Enter', keyCode: 13, shift: true });
+    assert.equal(hbRes.handled, true);
+    state = hbRes.state;
+    assert.equal(serializeFwmd(state.doc, parsed).markdown, 'Al  \npha');
+  }
+
+  // Shift-Enter inside code_block triggers exitCode -> new paragraph below
+  {
+    const parsed = parseFwmd('```js\ncode\n```');
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    let state = createFwmdEditorState(parsed.doc);
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 3)));
+    const exitRes = pressFwmdKey(state, { key: 'Enter', keyCode: 13, shift: true });
+    assert.equal(exitRes.handled, true);
+    state = exitRes.state;
+    assert.equal(state.doc.childCount, 2);
+    assert.equal(state.doc.child(1).type.name, 'paragraph');
+    assert.equal(getActiveBlockType(state), 'paragraph');
+  }
+
+  // Lists: Mod-Shift-8, Enter (splitListItem), Tab (sinkListItem), Shift-Tab (liftListItem), Mod-Shift-9
+  {
+    const parsed = parseFwmd('one');
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    let state = createFwmdEditorState(parsed.doc);
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 4)));
+
+    ({ state } = pressFwmdKey(state, { key: '*', keyCode: 56, mod: true, shift: true }));
+    assert.equal(state.doc.child(0).type.name, 'bullet_list');
+
+    // Enter splits list item
+    const enterRes = pressFwmdKey(state, { key: 'Enter', keyCode: 13 });
+    assert.equal(enterRes.handled, true);
+    state = enterRes.state;
+    state = state.apply(state.tr.insertText('two'));
+    assert.equal(state.doc.child(0).childCount, 2);
+
+    // Tab sinks second item into nested list
+    const tabRes = pressFwmdKey(state, { key: 'Tab', keyCode: 9 });
+    assert.equal(tabRes.handled, true);
+    state = tabRes.state;
+    assert.equal(state.doc.child(0).childCount, 1);
+    assert.equal(state.doc.child(0).child(0).childCount, 2); // paragraph + nested bullet_list
+
+    // Shift-Tab lifts nested item back
+    const shiftTabRes = pressFwmdKey(state, { key: 'Tab', keyCode: 9, shift: true });
+    assert.equal(shiftTabRes.handled, true);
+    state = shiftTabRes.state;
+    assert.equal(state.doc.child(0).childCount, 2);
+
+    // Mod-Shift-9 converts bullet_list -> ordered_list
+    ({ state } = pressFwmdKey(state, { key: '(', keyCode: 57, mod: true, shift: true }));
+    assert.equal(state.doc.child(0).type.name, 'ordered_list');
+    assert.equal(serializeFwmd(state.doc, parsed).markdown, '1. one\n2. two');
+  }
+
+  // Table: Tab (goToNextCell(1)) and Shift-Tab (goToNextCell(-1))
+  {
+    const parsed = parseFwmd('');
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    let state = createFwmdEditorState(parsed.doc);
+    state = applyCmd(state, insertTable(2, 2)).state;
+    assert.equal(isInTable(state), true);
+
+    const tab1 = pressFwmdKey(state, { key: 'Tab', keyCode: 9 });
+    assert.equal(tab1.handled, true);
+    state = tab1.state;
+    state = state.apply(state.tr.insertText('Col2'));
+
+    const tab2 = pressFwmdKey(state, { key: 'Tab', keyCode: 9 });
+    assert.equal(tab2.handled, true);
+    state = tab2.state;
+    state = state.apply(state.tr.insertText('Row2Col1'));
+
+    const shiftTab = pressFwmdKey(state, { key: 'Tab', keyCode: 9, shift: true });
+    assert.equal(shiftTab.handled, true);
+    state = shiftTab.state;
+    // goToNextCell(-1) selects the previous cell's text ('Col2')
+    assert.equal(state.doc.textBetween(state.selection.from, state.selection.to), 'Col2');
+    state = state.apply(state.tr.insertText('!', state.selection.to));
+
+    const md = serializeFwmd(state.doc, parsed).markdown;
+    assert.ok(md.includes('|  | Col2! |'));
+    assert.ok(md.includes('| Row2Col1 |  |'));
+  }
+
+  // Mod-Shift-g inserts gloss_block
+  {
+    const parsed = parseFwmd('---\nfwmd: 1\nvernacular: seh\nanalysis: en\n---\n\n');
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    let state = createFwmdEditorState(parsed.doc);
+    state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 2)));
+    const glossRes = pressFwmdKey(state, { key: 'G', keyCode: 71, mod: true, shift: true });
+    assert.equal(glossRes.handled, true);
+    state = glossRes.state;
+    assert.equal(state.doc.child(1).type.name, 'gloss_block');
+  }
+});

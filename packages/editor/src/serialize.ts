@@ -123,56 +123,197 @@ function serializeMarkClose(mark: Mark): string {
   }
 }
 
-function serializeInline(fragment: Fragment, escapeBlockStart: boolean): string {
-  let out = '';
-  let active: readonly Mark[] = [];
+const DELIM_MARK_NAMES = new Set(['em', 'strong', 'strike']);
 
+interface InlineLeaf {
+  text?: string;
+  isCode?: boolean;
+  node?: PmNode;
+}
+
+interface SpanGroup {
+  mark: Mark | null;
+  children: (SpanGroup | InlineLeaf)[];
+}
+
+function isSpanGroup(node: SpanGroup | InlineLeaf): node is SpanGroup {
+  return 'mark' in node;
+}
+
+function markRunLength(children: readonly PmNode[], startIdx: number, mark: Mark): number {
+  let len = 0;
+  for (let j = startIdx; j < children.length; j++) {
+    if (!mark.isInSet(children[j].marks)) break;
+    len++;
+  }
+  return len;
+}
+
+function buildSpanTree(fragment: Fragment): SpanGroup {
+  const children: PmNode[] = [];
   for (let i = 0; i < fragment.childCount; i++) {
-    const child = fragment.child(i);
+    children.push(fragment.child(i));
+  }
+
+  const root: SpanGroup = { mark: null, children: [] };
+  const stack: SpanGroup[] = [root];
+
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
     const nextMarks = child.marks;
 
-    let common = 0;
-    while (common < active.length && common < nextMarks.length && active[common].eq(nextMarks[common])) {
-      common++;
-    }
-
-    for (let k = active.length - 1; k >= common; k--) {
-      out += serializeMarkClose(active[k]);
-    }
-    for (let k = common; k < nextMarks.length; k++) {
-      out += serializeMarkOpen(nextMarks[k]);
-    }
-    active = nextMarks;
-
-    if (child.isText && child.text) {
-      const isCode = active.some((m) => m.type.name === 'code');
-      if (isCode) {
-        out += escapeCodeSpan(child.text);
-      } else {
-        out += escapeInlineText(child.text, escapeBlockStart && out.length === 0);
+    let popTo = -1;
+    for (let s = 1; s < stack.length; s++) {
+      if (!stack[s].mark!.isInSet(nextMarks)) {
+        popTo = s;
+        break;
       }
-    } else if (child.type.name === 'hard_break') {
-      out += '  \n';
-    } else if (child.type.name === 'raw_html_inline') {
-      out += String(child.attrs.raw || '');
-    } else if (child.type.name === 'image') {
-      const src = String(child.attrs.src || '');
-      const alt = String(child.attrs.alt || '');
-      const title = child.attrs.title ? ` "${String(child.attrs.title).replace(/"/g, '\\"')}"` : '';
-      const attrs = formatAttrBlock({
-        id: child.attrs.id,
-        classes: child.attrs.classes,
-        guid: child.attrs.guid,
-        extraAttrs: child.attrs.extraAttrs,
+    }
+    if (popTo !== -1) {
+      stack.length = popTo;
+    }
+
+    const activeMarks = stack.slice(1).map((s) => s.mark!);
+    const opening = nextMarks
+      .map((m, origIdx) => ({ m, origIdx }))
+      .filter(({ m }) => !m.isInSet(activeMarks))
+      .sort((a, b) => {
+        const lenDiff = markRunLength(children, i, b.m) - markRunLength(children, i, a.m);
+        return lenDiff !== 0 ? lenDiff : a.origIdx - b.origIdx;
       });
-      out += `![${alt}](${src}${title})${attrs}`;
+
+    for (const { m } of opening) {
+      const grp: SpanGroup = { mark: m, children: [] };
+      stack[stack.length - 1].children.push(grp);
+      stack.push(grp);
+    }
+
+    const isCode = nextMarks.some((m) => m.type.name === 'code');
+    if (child.isText) {
+      if (child.text) {
+        stack[stack.length - 1].children.push({ text: child.text, isCode });
+      }
+    } else {
+      stack[stack.length - 1].children.push({ node: child });
     }
   }
 
-  for (let k = active.length - 1; k >= 0; k--) {
-    out += serializeMarkClose(active[k]);
+  return root;
+}
+
+function normalizeSpanChildren(
+  rawChildren: readonly (SpanGroup | InlineLeaf)[],
+): (SpanGroup | InlineLeaf)[] {
+  const out: (SpanGroup | InlineLeaf)[] = [];
+  for (const child of rawChildren) {
+    if (!isSpanGroup(child)) {
+      out.push(child);
+      continue;
+    }
+    const normalizedInner = normalizeSpanChildren(child.children);
+    const markName = child.mark?.type.name ?? '';
+    if (!DELIM_MARK_NAMES.has(markName)) {
+      out.push({ mark: child.mark, children: normalizedInner });
+      continue;
+    }
+
+    const prefix: (SpanGroup | InlineLeaf)[] = [];
+    while (normalizedInner.length > 0) {
+      const first = normalizedInner[0];
+      if (!isSpanGroup(first) && first.text !== undefined && !first.isCode) {
+        if (/^\s+$/.test(first.text)) {
+          prefix.push(first);
+          normalizedInner.shift();
+          continue;
+        }
+        const m = /^(\s+)([\s\S]+)$/.exec(first.text);
+        if (m) {
+          prefix.push({ text: m[1], isCode: false });
+          normalizedInner[0] = { text: m[2], isCode: false };
+        }
+      }
+      break;
+    }
+
+    const suffix: (SpanGroup | InlineLeaf)[] = [];
+    while (normalizedInner.length > 0) {
+      const last = normalizedInner[normalizedInner.length - 1];
+      if (!isSpanGroup(last) && last.text !== undefined && !last.isCode) {
+        if (/^\s+$/.test(last.text)) {
+          suffix.unshift(last);
+          normalizedInner.pop();
+          continue;
+        }
+        const m = /^([\s\S]*?)(\s+)$/.exec(last.text);
+        if (m && m[1].length > 0) {
+          normalizedInner[normalizedInner.length - 1] = { text: m[1], isCode: false };
+          suffix.unshift({ text: m[2], isCode: false });
+        }
+      }
+      break;
+    }
+
+    out.push(...prefix);
+    if (normalizedInner.length > 0) {
+      out.push({ mark: child.mark, children: normalizedInner });
+    }
+    out.push(...suffix);
   }
   return out;
+}
+
+function serializeSpanNodes(
+  nodes: readonly (SpanGroup | InlineLeaf)[],
+  escapeBlockStart: boolean,
+  isAtBlockStart: { value: boolean },
+): string {
+  let out = '';
+  for (const item of nodes) {
+    if (isSpanGroup(item)) {
+      const open = item.mark ? serializeMarkOpen(item.mark) : '';
+      if (open) isAtBlockStart.value = false;
+      const inner = serializeSpanNodes(item.children, escapeBlockStart, isAtBlockStart);
+      const close = item.mark ? serializeMarkClose(item.mark) : '';
+      if (close) isAtBlockStart.value = false;
+      out += `${open}${inner}${close}`;
+      continue;
+    }
+
+    if (item.text !== undefined) {
+      if (item.isCode) {
+        out += escapeCodeSpan(item.text);
+      } else {
+        out += escapeInlineText(item.text, escapeBlockStart && isAtBlockStart.value);
+      }
+      isAtBlockStart.value = false;
+    } else if (item.node) {
+      const child = item.node;
+      if (child.type.name === 'hard_break') {
+        out += '  \n';
+      } else if (child.type.name === 'raw_html_inline') {
+        out += String(child.attrs.raw || '');
+      } else if (child.type.name === 'image') {
+        const src = String(child.attrs.src || '');
+        const alt = String(child.attrs.alt || '');
+        const title = child.attrs.title ? ` "${String(child.attrs.title).replace(/"/g, '\\"')}"` : '';
+        const attrs = formatAttrBlock({
+          id: child.attrs.id,
+          classes: child.attrs.classes,
+          guid: child.attrs.guid,
+          extraAttrs: child.attrs.extraAttrs,
+        });
+        out += `![${alt}](${src}${title})${attrs}`;
+      }
+      isAtBlockStart.value = false;
+    }
+  }
+  return out;
+}
+
+function serializeInline(fragment: Fragment, escapeBlockStart: boolean): string {
+  const tree = buildSpanTree(fragment);
+  const normalized = normalizeSpanChildren(tree.children);
+  return serializeSpanNodes(normalized, escapeBlockStart, { value: true });
 }
 
 function serializeBlockList(fragment: Fragment): string {

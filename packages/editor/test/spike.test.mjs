@@ -445,7 +445,7 @@ test('6. SourceMap accuracy across RTL Arabic, Tamil, .v/.a/lang=, guid= links, 
   assert.ok(cSer.markdown.includes('Nested [outer [inner]{.v}]{lang=en} edited.'));
 });
 
-test('7. 1 MB performance benchmark', () => {
+test('7. Large-document performance benchmark (full 1 MB with FWMD_BENCH=1)', () => {
   const header = [
     '---',
     'fwmd: 1',
@@ -476,14 +476,16 @@ test('7. 1 MB performance benchmark', () => {
     '',
   ].join('\n');
 
+  const targetBytes = process.env.FWMD_BENCH === '1' ? 1_020_000 : 120_000;
+  const minBytes = process.env.FWMD_BENCH === '1' ? 1_000_000 : 100_000;
   const chunks = [header];
   let totalBytes = Buffer.byteLength(header, 'utf8');
-  while (totalBytes < 1_020_000) {
+  while (totalBytes < targetBytes) {
     chunks.push(section);
     totalBytes += Buffer.byteLength(section, 'utf8');
   }
   const bigDoc = chunks.join('\n');
-  assert.ok(Buffer.byteLength(bigDoc, 'utf8') >= 1_000_000);
+  assert.ok(Buffer.byteLength(bigDoc, 'utf8') >= minBytes);
 
   const t0 = performance.now();
   const parsed = parseFwmd(bigDoc);
@@ -534,11 +536,12 @@ test('7. 1 MB performance benchmark', () => {
     runningPm += ch.nodeSize;
   }
   const lookupPmPositions = [];
-  const step = Math.max(1, Math.floor(allParagraphPositions.length / 100));
-  for (let i = 0; i < allParagraphPositions.length && lookupPmPositions.length < 100; i += step) {
+  const lookupCount = Math.min(100, allParagraphPositions.length);
+  const step = Math.max(1, Math.floor(allParagraphPositions.length / lookupCount));
+  for (let i = 0; i < allParagraphPositions.length && lookupPmPositions.length < lookupCount; i += step) {
     lookupPmPositions.push(allParagraphPositions[i]);
   }
-  assert.equal(lookupPmPositions.length, 100);
+  assert.equal(lookupPmPositions.length, lookupCount);
 
   const mdOffsets = [];
   const t2 = performance.now();

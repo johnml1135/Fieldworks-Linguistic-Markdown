@@ -261,7 +261,8 @@ class BlockAligner {
       this.transitionMarks(child.marks);
 
       if (child.isText && child.text) {
-        this.alignText(child.text, pmPos);
+        const inCode = child.marks.some((m) => m.type.name === 'code');
+        this.alignText(child.text, pmPos, inCode);
       } else if (child.type.name === 'hard_break') {
         const startMd = this.mdPos;
         const m = /^(?:\\|[ \t]{2,})\n(?:[ \t]*>[ \t]?)*[ \t]*/.exec(this.raw.slice(this.mdPos));
@@ -483,7 +484,7 @@ class BlockAligner {
     if (m) this.mdPos += m[0].length;
   }
 
-  private alignText(text: string, pmBase: number): void {
+  private alignText(text: string, pmBase: number, inCode = false): void {
     let runPmStart = -1;
     let runMdStart = -1;
     let i = 0;
@@ -505,6 +506,22 @@ class BlockAligner {
       const tc = text[i];
       const mc = this.raw[this.mdPos];
 
+      if (!inCode && mc === '&') {
+        const ent = decodeEntityAt(this.raw, this.mdPos);
+        if (ent && text.startsWith(ent.decoded, i)) {
+          flush();
+          this.runs.push({
+            pmRelFrom: pmBase + i,
+            pmRelTo: pmBase + i + ent.decoded.length,
+            mdRelFrom: this.mdPos,
+            mdRelTo: this.mdPos + ent.length,
+          });
+          this.mdPos += ent.length;
+          i += ent.decoded.length;
+          continue;
+        }
+      }
+
       if (tc === mc) {
         if (runPmStart < 0) {
           runPmStart = i;
@@ -515,7 +532,13 @@ class BlockAligner {
         continue;
       }
 
-      if (mc === '\\' && this.mdPos + 1 < this.raw.length && this.raw[this.mdPos + 1] === tc && ESCAPABLE.test(tc)) {
+      if (
+        !inCode &&
+        mc === '\\' &&
+        this.mdPos + 1 < this.raw.length &&
+        this.raw[this.mdPos + 1] === tc &&
+        ESCAPABLE.test(tc)
+      ) {
         flush();
         this.runs.push({
           pmRelFrom: pmBase + i,
@@ -528,7 +551,7 @@ class BlockAligner {
         continue;
       }
 
-      if (tc === ' ') {
+      if (!inCode && tc === ' ') {
         const sb = /^[ \t]*\n(?:[ \t]*>[ \t]?)*[ \t]*/.exec(this.raw.slice(this.mdPos));
         if (sb) {
           flush();
@@ -541,22 +564,6 @@ class BlockAligner {
             mdRelTo: this.mdPos,
           });
           i++;
-          continue;
-        }
-      }
-
-      if (mc === '&') {
-        const ent = decodeEntityAt(this.raw, this.mdPos);
-        if (ent && text.startsWith(ent.decoded, i)) {
-          flush();
-          this.runs.push({
-            pmRelFrom: pmBase + i,
-            pmRelTo: pmBase + i + ent.decoded.length,
-            mdRelFrom: this.mdPos,
-            mdRelTo: this.mdPos + ent.length,
-          });
-          this.mdPos += ent.length;
-          i += ent.decoded.length;
           continue;
         }
       }
@@ -654,7 +661,10 @@ export class SourceMap {
     if (pmRel < r.pmRelFrom) {
       return this.lineIndex.normToOrig(block.mdNormFrom + r.mdRelFrom);
     }
-    if (pmRel <= r.pmRelTo) {
+    if (pmRel === r.pmRelTo) {
+      return this.lineIndex.normToOrig(block.mdNormFrom + r.mdRelTo);
+    }
+    if (pmRel < r.pmRelTo) {
       const delta = pmRel - r.pmRelFrom;
       const mdRel = Math.min(r.mdRelTo, r.mdRelFrom + delta);
       return this.lineIndex.normToOrig(block.mdNormFrom + mdRel);

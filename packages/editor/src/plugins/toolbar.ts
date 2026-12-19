@@ -200,6 +200,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       };
 
       const runCmd = (cmd: Command) => {
+        if (!options.isEditable()) return;
         closeDropdown();
         cmd(editorView.state, editorView.dispatch, editorView);
         editorView.focus();
@@ -222,6 +223,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         btn.addEventListener('click', (e) => {
           e.preventDefault();
           e.stopPropagation();
+          if (!options.isEditable()) return;
           opts.onClick(btn);
         });
         return btn;
@@ -257,6 +259,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
           e.preventDefault();
           e.stopPropagation();
           closeDropdown();
+          if (!options.isEditable()) return;
           onRun();
           editorView.focus();
         });
@@ -264,6 +267,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       };
 
       const openBlockMenu = (anchor: HTMLElement) => {
+        if (!options.isEditable()) return;
         if (activeDropdown === 'block') {
           closeDropdown();
           return;
@@ -297,6 +301,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       };
 
       const openWsMenu = (anchor: HTMLElement) => {
+        if (!options.isEditable()) return;
         if (activeDropdown === 'ws') {
           closeDropdown();
           return;
@@ -314,6 +319,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       };
 
       const openTableMenu = (anchor: HTMLElement) => {
+        if (!options.isEditable()) return;
         if (activeDropdown === 'table') {
           closeDropdown();
           return;
@@ -352,6 +358,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       };
 
       const openSectionMenu = (anchor: HTMLElement) => {
+        if (!options.isEditable()) return;
         if (activeDropdown === 'section') {
           closeDropdown();
           return;
@@ -703,6 +710,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
         placeholder: '---\nfwmd: 1\nvernacular: \nanalysis: \n---',
         highlight: highlightYaml,
         onInput(val) {
+          if (!options.isEditable()) return;
           lastCommittedMetaRaw = val;
           syncMetaSummary(val);
 
@@ -880,12 +888,18 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
       const syncState = (view: EditorView) => {
         const editable = options.isEditable();
         toolbarEl.hidden = !editable;
+        metaHandle.setReadOnly(!editable);
         if (!editable) {
+          for (const b of formatAndInsertButtons) {
+            if (b) b.disabled = true;
+          }
+          if (searchBtn) searchBtn.disabled = true;
           closeDropdown();
           linkPopover?.close();
           menuSearch?.close();
           return;
         }
+        if (searchBtn) searchBtn.disabled = false;
 
         const editorMode = getEditorMode();
         const isSourceMode = editorMode === 'source';
@@ -1013,6 +1027,7 @@ export function toolbarPlugin(options: ToolbarPluginOptions): Plugin {
               syncState(editorView);
             },
             openLink: () => {
+              if (!options.isEditable()) return;
               const linkRect = linkBtn.getBoundingClientRect();
               const aaRect = aaBtn.getBoundingClientRect();
               const anchorEl =
