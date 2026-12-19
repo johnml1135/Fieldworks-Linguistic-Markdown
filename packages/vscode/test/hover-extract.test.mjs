@@ -121,3 +121,69 @@ test('extractHoverInfo decodes HTML-entity-encoded command URIs and strips encod
   assert.equal(res.hover?.contents.includes('evil.md'), false);
   assert.equal(res.hover?.contents.includes('Click'), true);
 });
+
+test('extractHoverInfo strips angle-bracket and entity-encoded command autolinks from untrusted parts in mixed-trust hovers', () => {
+  const trustedUri = 'command:vern.showAnalysis?%5B%22word%22%5D';
+  const res = extractHoverInfo(
+    [
+      {
+        contents: [
+          {
+            value: `[Inspect](${trustedUri})`,
+            isTrusted: true,
+          },
+          {
+            value:
+              'Before <command:evil.run?%5B%5D> <&#99;ommand:evil.dec> <&#x63;ommand:evil.hex> ' +
+              '<command&colon;evil.colon> [Angled](<command:evil.md>) <https://example.com> <span>ok</span>',
+            isTrusted: false,
+          },
+          'Plain string <command:evil.str> and [Run](command:evil.strMd)',
+        ],
+      },
+    ],
+    () => 0,
+  );
+
+  assert.ok(res.hover);
+  assert.equal(res.hover.trusted, true);
+  assert.equal(res.allowedCommands.has(trustedUri), true);
+  assert.equal(res.allowedCommands.size, 1);
+  assert.equal(res.hover.contents.includes('command:evil'), false);
+  assert.equal(res.hover.contents.includes('evil.run'), false);
+  assert.equal(res.hover.contents.includes('evil.dec'), false);
+  assert.equal(res.hover.contents.includes('evil.hex'), false);
+  assert.equal(res.hover.contents.includes('evil.colon'), false);
+  assert.equal(res.hover.contents.includes('evil.md'), false);
+  assert.equal(res.hover.contents.includes('evil.str'), false);
+  assert.equal(res.hover.contents.includes('evil.strMd'), false);
+  assert.equal(res.hover.contents.includes('<https://example.com>'), true);
+  assert.equal(res.hover.contents.includes('<span>ok</span>'), true);
+  assert.equal(res.hover.contents.includes('Angled'), true);
+  assert.equal(res.hover.contents.includes('Run'), true);
+});
+
+test('extractHoverInfo skips empty/whitespace parts and extracts first non-empty range', () => {
+  const emptyRes = extractHoverInfo(
+    [
+      {
+        contents: ['', '   \n\t  ', { value: '   ' }, { value: '<command:evil.only>', isTrusted: false }],
+      },
+    ],
+    () => 0,
+  );
+  assert.equal(emptyRes.hover, null);
+  assert.equal(emptyRes.allowedCommands.size, 0);
+
+  const rangeRes = extractHoverInfo(
+    [
+      { contents: ['   ', 'First'] },
+      { range: { start: 3, end: 8 }, contents: [{ value: 'Second' }] },
+      { range: { start: 10, end: 20 }, contents: [{ value: 'Third' }] },
+    ],
+    (pos) => Number(pos) * 2,
+  );
+  assert.ok(rangeRes.hover);
+  assert.deepEqual(rangeRes.hover.range, { from: 6, to: 16 });
+  assert.equal(rangeRes.hover.contents, 'First\n\nSecond\n\nThird');
+});

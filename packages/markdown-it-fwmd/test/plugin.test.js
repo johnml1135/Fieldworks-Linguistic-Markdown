@@ -1,0 +1,232 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const MarkdownIt = require('markdown-it');
+
+function runPluginSuite(label, load) {
+  const render = async (src, opts = { html: true }) => {
+    const mod = await load();
+    const fwmd = mod.default || mod;
+    return new MarkdownIt(opts).use(fwmd).render(src);
+  };
+
+  test(`${label}: fwmd: 1 dual fonts, ws overrides, RTL direction, and explicit dir override`, async () => {
+    const src = [
+      '---',
+      'fwmd: 1',
+      'vernacular: seh',
+      'analysis: en',
+      'writing-systems:',
+      '  seh:',
+      '    font: Custom Seh',
+      '    direction: ltr',
+      '  ar:',
+      '    direction: rtl',
+      '---',
+      '',
+      '[ndapalita]{.v} and [gloss]{.a} and [مرحبا]{lang=ar} and [override]{lang=ar dir=ltr}.',
+      '',
+    ].join('\n');
+    const html = await render(src);
+    assert.match(html, /<span lang="seh" dir="ltr" style="font-family: 'Custom Seh'">ndapalita<\/span>/);
+    assert.match(html, /<span lang="en" dir="ltr" style="font-family: 'Charis SIL'">gloss<\/span>/);
+    assert.match(html, /<span lang="ar" dir="rtl" style="font-family: 'Scheherazade New'">مرحبا<\/span>/);
+    assert.match(html, /<span lang="ar" dir="ltr" style="font-family: 'Scheherazade New'">override<\/span>/);
+  });
+
+  test(`${label}: escapes backslash and single-quote in font-family for spans and glosses`, async () => {
+    const src = [
+      '---',
+      'fwmd: 1',
+      'vernacular: seh',
+      'analysis: en',
+      'writing-systems:',
+      '  seh:',
+      "    font: O'Reilly\\Serif",
+      '  en:',
+      "    font: \"A&B<C>'D\\E\"",
+      '---',
+      '',
+      '[word]{.v style="color: red"}',
+      '',
+      '```{.gloss}',
+      '\\tx-seh  palit',
+      '\\mb-seh  palit',
+      '\\ge-en   buy',
+      '```',
+      '',
+    ].join('\n');
+    const html = await render(src);
+    assert.match(html, /style="font-family: 'O\\'Reilly\\\\Serif'; color: red"/);
+    assert.match(html, /<td lang="seh" dir="ltr" style="font-family: 'O\\'Reilly\\\\Serif'">palit<\/td>/);
+    assert.match(html, /<td lang="en" dir="ltr" style="font-family: 'A&amp;B&lt;C&gt;\\'D\\\\E'">buy<\/td>/);
+  });
+
+  test(`${label}: renders full gloss table with tx/mb/ge/ps/lt/ft/nt, ext attrs, and invalid tier tag`, async () => {
+    const src = [
+      '---',
+      'fwmd: 1',
+      'vernacular: seh',
+      'analysis: en',
+      '---',
+      '',
+      '```{.gloss #ex-1 custom-style=Example aria-label="Gloss 1" data-keep=yes}',
+      '\\tx-seh  ndapalita   mwana',
+      '\\mb-seh  nda- pa- lit -a   mw=ana',
+      '\\ge-en   1SG- PST- buy -FV  CL1=child',
+      '\\ps-en   pro- tam- v   -suf n=n',
+      '\\lt      I bought child',
+      '\\ft-en   I bought the child.',
+      '\\nt-a_b  Bad tag note',
+      '```',
+      '',
+    ].join('\n');
+    const html = await render(src);
+    assert.match(html, /<div class="example" id="ex-1" aria-label="Gloss 1" data-custom-style="Example" data-keep="yes">/);
+    assert.match(html, /<span class="example-number">\(1\)<\/span>/);
+    assert.match(html, /<tr class="tx"><td colspan="4" lang="seh" dir="ltr" style="font-family: 'Charis SIL'">ndapalita<\/td><td colspan="2" lang="seh" dir="ltr" style="font-family: 'Charis SIL'">mwana<\/td><\/tr>/);
+    assert.match(html, /<tr class="mb"><td[^>]*>nda-<\/td>/);
+    assert.match(html, /<tr class="ge"><td[^>]*>1SG-<\/td>/);
+    assert.match(html, /<tr class="ps"><td[^>]*>pro-<\/td>/);
+    assert.match(html, /<tr class="lt"><td colspan="6" lang="en" dir="ltr" style="font-family: 'Charis SIL'">I bought child<\/td><\/tr>/);
+    assert.match(html, /<tr class="ft"><td colspan="6" lang="en" dir="ltr" style="font-family: 'Charis SIL'">I bought the child\.<\/td><\/tr>/);
+    assert.match(html, /<tr class="nt"><td colspan="6">Bad tag note<\/td><\/tr>/);
+  });
+
+  test(`${label}: renders separator-only \\mb token with a cell (never 0 morph cells) and tx-only gloss`, async () => {
+    const src = [
+      '---',
+      'fwmd: 1',
+      'vernacular: seh',
+      'analysis: en',
+      '---',
+      '',
+      '```{.gloss}',
+      '\\tx  foo',
+      '\\mb  ---',
+      '\\ge  ---',
+      '\\ft  Dash.',
+      '```',
+      '',
+      '```{.gloss}',
+      '\\tx  bar',
+      '\\ft  Plain.',
+      '```',
+      '',
+    ].join('\n');
+    const html = await render(src);
+    assert.match(html, /<tr class="tx"><td lang="seh"[^>]*>foo<\/td><\/tr>/);
+    assert.match(html, /<tr class="mb"><td lang="seh"[^>]*>---<\/td><\/tr>/);
+    assert.match(html, /<tr class="ge"><td lang="en"[^>]*>---<\/td><\/tr>/);
+    assert.match(html, /<tr class="ft"><td lang="en"[^>]*>Dash\.<\/td><\/tr>/);
+    assert.match(html, /<tr class="tx"><td lang="seh"[^>]*>bar<\/td><\/tr>/);
+  });
+
+  test(`${label}: .example groups, invalid glosses, numbering, cross-references, and >26 letters`, async () => {
+    const members = Array.from({ length: 27 }, (_, i) => {
+      const id = i === 26 ? ' #ex-aa' : '';
+      return `\`\`\`{.gloss${id}}\n\\tx-seh w${i}\n\`\`\``;
+    }).join('\n\n');
+    const src = [
+      '---',
+      'fwmd: 1',
+      'vernacular: seh',
+      'analysis: en',
+      '---',
+      '',
+      '```{.gloss #ex-bad custom=1}',
+      'bad line',
+      '```',
+      '',
+      '::: {.example #ex-all-bad}',
+      '```{.gloss}',
+      '\\ft-en no tx',
+      '```',
+      ':::',
+      '',
+      '::: {.example #ex-empty}',
+      'Just text.',
+      ':::',
+      '',
+      '::: {.example #ex-grp}',
+      '```{.gloss #ex-a}',
+      '\\tx-seh  palit',
+      '```',
+      '',
+      '```{.gloss}',
+      '\\ft-en invalid member',
+      '```',
+      '',
+      '```{.gloss #ex-b}',
+      '\\tx-seh  mwana',
+      '```',
+      ':::',
+      '',
+      '::: {.example #ex-big}',
+      members,
+      ':::',
+      '',
+      'See [(0)](#ex-grp), [(0)](#ex-a), [(0)](#ex-b), [(0)](#ex-aa), and [(0)](#unknown).',
+      '',
+    ].join('\n');
+    const html = await render(src);
+    assert.match(html, /<pre class="gloss-invalid" id="ex-bad" data-custom="1"><code>bad line<\/code><\/pre>/);
+    assert.match(html, /<div class="example" id="ex-all-bad">\n<pre class="gloss-invalid">/);
+    assert.match(html, /<div class="example" id="ex-grp">\n<span class="example-number">\(1\)<\/span>/);
+    assert.match(html, /<div class="example-member" id="ex-a">\n<span class="example-letter">a\.<\/span>/);
+    assert.match(html, /<div class="example-member" id="ex-b">\n<span class="example-letter">b\.<\/span>/);
+    assert.match(html, /<span class="example-letter">aa\.<\/span>/);
+    assert.match(html, /See <a href="#ex-grp">\(1\)<\/a>, <a href="#ex-a">\(1a\)<\/a>, <a href="#ex-b">\(1b\)<\/a>, <a href="#ex-aa">\(2aa\)<\/a>, and <a href="#unknown">\(0\)<\/a>\./);
+  });
+
+  test(`${label}: fenced divs, custom attributes, spans, links, images, and malformed attrs`, async () => {
+    const src = [
+      '---',
+      'fwmd: 1',
+      'vernacular: seh',
+      '---',
+      '',
+      '::: {.outer #d1 custom="two words"}',
+      '::: inner',
+      '[x]{.v .extra} [y]{.a} [z]{.v .a} [w]{.v lang=en} [bad]{lang=a_b} [unk]{lang=x-unk}',
+      ':::',
+      ':::',
+      '',
+      '::: unclosed',
+      '',
+      '    ::: indented',
+      '',
+      'Link [palit](/lexicon/palit){guid=7d2c9a10-3e4f-4a5b-8c6d-7e8f9a0b1c2d} and ![pic](a.png){custom=ok}.',
+      '',
+      'Malformed [text]{lang=q q} and [link](u){x=} stay literal.',
+      '',
+    ].join('\n');
+    const html = await render(src);
+    assert.match(html, /<div class="outer" id="d1" data-custom="two words">/);
+    assert.match(html, /<div class="inner">/);
+    assert.match(html, /<span class="extra" lang="seh" dir="ltr" style="font-family: 'Charis SIL'">x<\/span>/);
+    assert.match(html, /<span class="a">y<\/span>/);
+    assert.match(html, /<span class="v a">z<\/span>/);
+    assert.match(html, /<span class="v" lang="en">w<\/span>/);
+    assert.match(html, /<span lang="a_b">bad<\/span>/);
+    assert.match(html, /<span lang="x-unk">unk<\/span>/);
+    assert.match(html, /<p>::: unclosed<\/p>/);
+    assert.match(html, /<pre><code>::: indented\n<\/code><\/pre>/);
+    assert.match(html, /<a href="\/lexicon\/palit" data-guid="7d2c9a10-3e4f-4a5b-8c6d-7e8f9a0b1c2d">palit<\/a>/);
+    assert.match(html, /<img src="a\.png" alt="pic" data-custom="ok">/);
+    assert.match(html, /\[text\]\{lang=q q\}/);
+    assert.match(html, /<a href="u">link<\/a>\{x=\}/);
+  });
+
+  test(`${label}: non-fwmd front matter and plain markdown passthrough + readMeta`, async () => {
+    const mod = await load();
+    assert.deepStrictEqual(mod.readMeta(null), { ws: {}, offset: 0 });
+    assert.deepStrictEqual(mod.readMeta({ fwmd: '', vernacular: { nested: 'x' } }, 4), {
+      ws: {}, offset: 4, vernacular: undefined, analysis: undefined, version: undefined,
+    });
+    assert.match(await render('# Plain heading\n\nSome *text*.\n'), /<h1>Plain heading<\/h1>/);
+    assert.match(await render('---\nfwmd: 2\n---\n\nHello.\n'), /^<p>Hello\.<\/p>\n$/);
+  });
+}
+
+runPluginSuite('cjs', () => require('markdown-it-fwmd'));
+runPluginSuite('esm', () => import('markdown-it-fwmd'));

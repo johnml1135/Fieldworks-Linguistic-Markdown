@@ -1,8 +1,10 @@
 # FieldWorks Markdown (FWMD)
 
-Name files `*.fw.md` (any name works; `fwmd: 1` in the front matter is the real marker).
+Name files `*.fw.md` (any filename works; `fwmd: 1` in the YAML front matter is the real marker).
 
-FWMD is a small dialect of Pandoc Markdown for linguistic analysis: text in any mix of languages, each span or block tagged with a BCP 47 `lang` that resolves to a writing system (font, direction, keyboard), plus interlinear glossed examples that are numbered and cross-referenced. A file is ordinary Markdown first, so it renders, edits and pastes in Motif, VS Code (Vern), Paratext 10 Studio, GitHub and journal pipelines; two checkers give line-numbered errors (one rule set, the same codes and severities): `fwmd.lua` for Pandoc and the Motif CLI, which is what an AI author writing grammar guides needs, and `markdown-it-fwmd` for editors. FieldWorks' data model gives the meaning, Motif refines it, Pandoc defines the syntax.
+FWMD is a small dialect of Pandoc Markdown for linguistic analysis: text in any mix of languages, each span or block tagged with a BCP 47 `lang` that resolves to a writing system (font, direction, keyboard), plus interlinear glossed examples that are numbered and cross-referenced. A file is ordinary Markdown first, so it renders, edits, and pastes in Motif, VS Code (Vern), Paratext 10 Studio, GitHub, and journal pipelines.
+
+Two checkers enforce the same rule set, codes, severities, and source coordinates: `filters/fwmd.lua` for Pandoc and the Motif CLI, and `markdown-it-fwmd` for JavaScript/TypeScript editors. FieldWorks' data model gives the meaning, Motif refines it, and Pandoc defines the syntax.
 
 ````markdown
 ---
@@ -23,6 +25,22 @@ The Sena verb [ndapalita]{.v} means "I bought (it)".
 See example [(1)](#ex-palit).
 ````
 
+![Rich Text Editor showing dual fonts, quiet accent-bar fenced divs, and a FLEx-style interlinear gloss](docs/images/editor-rich-light.png)
+
+*Rich Text Editor (`@fwmd/editor` inside VS Code Light Modern): dual fonts across Tamil, Sena, and RTL Arabic, quiet accent-bar fenced divs, and a wrapping FLEx-style interlinear gloss.*
+
+![Dark mode Rich Text Editor with Vern morphological parse hover](docs/images/editor-dark-hover.png)
+
+*VS Code Dark Modern with a Vern morphological parse hover table over a Tamil word.*
+
+## Packages
+
+| Package | Version | Role |
+|---|---|---|
+| [`markdown-it-fwmd`](packages/markdown-it-fwmd/README.md) | `0.2.0` | markdown-it plugin, `check()`, writing-system resolution, standalone `./gloss` parser, and `fwmd-html` CLI |
+| [`@fwmd/editor`](packages/editor/README.md) | `0.1.3` | Host-agnostic ProseMirror WYSIWYG editor (`Rich` / `Current` / `Source` modes, FLEx gloss grid, `Alt+/` menu search, `/` slash menu) |
+| [`johnml1135.fwmd`](packages/vscode/README.md) | `0.1.3` | VS Code extension: `*.fw.md` Rich Text Editor, Markdown preview, off-thread `fwmd.*` diagnostics, TextMate grammar, and `FwmdApi` v1 |
+
 ## Conformance levels
 
 | Level | Adds |
@@ -36,59 +54,76 @@ See example [(1)](#ex-palit).
 
 | Path | What |
 |---|---|
-| `spec/fwmd.md` | The spec, by level, each rule with its fixtures |
-| `docs/adr/` | Decisions (0001 core, 0002 Pandoc/MyST, 0003 minimal code, 0004 gloss fence, 0005 resolution) |
-| `docs/fwmd-decisions.md` | Owner decisions this draft came from |
-| `fixtures/` | One folder per case: `input.md`, `expected.html`, optional `expected-errors.json`; `status.yaml` |
+| `spec/fwmd.md` | Normative specification by conformance level, linked to fixtures |
+| `GLOSSARY.md` | Domain vocabulary for FWMD documents, writing systems, and editor concepts |
+| `docs/adr/` | Architecture Decision Records (`0001`–`0007`: core, Pandoc/MyST, minimal code, gloss fence, resolution, diagnostic columns, phased VS Code extension) |
+| `docs/fwmd-decisions.md` | Owner design decisions behind the spec |
+| `fixtures/` | Conformance cases (`input.md`, `expected.html`, optional `expected-errors.json`; `status.yaml`) |
 | `filters/fwmd.lua` | Pandoc Lua filter: render and check (Pandoc, Motif CLI) |
-| `packages/markdown-it-fwmd/` | markdown-it plugin (TypeScript): render, `check()`, `resolveWritingSystem()`, and the `fwmd-html` CLI (editors) |
+| `packages/markdown-it-fwmd/` | TypeScript parser, renderer, `check()`, `resolveWritingSystem()`, `./gloss` parser, and `fwmd-html` CLI |
+| `packages/editor/` | Embeddable ProseMirror editor (`@fwmd/editor`, `@fwmd/editor/core`, `@fwmd/editor/style.css`) |
+| `packages/vscode/` | VS Code extension (`johnml1135.fwmd`) |
 | `conformance/` | pytest runner over every fixture and implementation |
 | `tracking/upstream.md` | Upstream issues and proposals |
 
 ## Status
 
-Draft 0.1, unreleased. Implemented: L0-L2 in both implementations, L3 links (render and GUID check). Sub-examples (`.example` groups) are normative and implemented. Not yet: **LDML and langtags.json resolution (steps 2 and 3 of ADR 0005)**, so only front matter and a small built-in script table (direction, font) resolve writing systems; FieldWorks back-mapping. LaTeX output (gb4e, fontspec) is generated but **not compiled** in the tests. Both implementations render and check. mystmd cannot pass L1+ today (ADR 0002).
+Released `v0.1.x` (`markdown-it-fwmd` `0.2.0`, `@fwmd/editor` `0.1.4`, `johnml1135.fwmd` `0.1.4`), with Phase 1 (VS Code preview and diagnostics) and Phase 2 (embeddable WYSIWYG editor) shipped.
 
-Licence: MIT, see `LICENSE`.
+- **Implemented:** L0–L2, L3 links (render and GUID check), and sub-examples (`.example` groups) in both `fwmd.lua` and `markdown-it-fwmd`; writing-system resolution steps 1 (front matter), 3 (likely script from SIL `langtags`), and 4 (built-in script defaults for direction and font).
+- **Not built in:** Step 2 of ADR 0005 (project LDML lookup) and FieldWorks back-mapping; supply project LDML overrides from a companion extension (such as Vern or Motif via `FwmdApi`) or host config. LaTeX output (`gb4e`, `fontspec`) is generated by `fwmd.lua` but not compiled in tests. `mystmd` cannot pass L1+ today (ADR 0002).
+
+Licence: MIT, see [`LICENSE`](LICENSE).
 
 ## Run the tests
 
-Needs Pandoc 3.14, Node 22+, Python 3.
+Needs Node 24+ (or 22+ for `markdown-it-fwmd` standalone), plus Pandoc 3.14 and Python 3 for the cross-implementation conformance suite.
 
 ```sh
-(cd packages/markdown-it-fwmd && npm install && npm test)   # builds, then node:test
+npm install
+npm run build
+npm run typecheck
+npm test              # fast (~3s) unit + real-DOM suite across all 3 packages
+FWMD_BENCH=1 npm test # includes the full 1 MB editor performance benchmark
+npm run test:smoke    # Chromium CDP geometry check + VS Code Electron E2E smoke suite
+```
+
+Individual smoke targets are available as `npm run test:browser` and `npm run test:electron`.
+
+To run the Pandoc/Python conformance matrix:
+
+```sh
 python3 -m venv .venv && .venv/bin/pip install pytest pyyaml
 PANDOC=/path/to/pandoc .venv/bin/pytest conformance   # PANDOC defaults to `pandoc`
 ```
 
-`MYSTMD=<command that prints HTML for a file>` adds the mystmd column. After changing the filter on purpose, run `.venv/bin/python conformance/bless.py` and review the diff.
+`MYSTMD=<command that prints HTML for a file>` adds the mystmd column. After changing the filter intentionally, run `.venv/bin/python conformance/bless.py` and review the diff.
 
 ## Use it from an editor
 
 ```ts
 import { check, parseFrontMatter, resolveWritingSystem } from 'markdown-it-fwmd';
 
-// Diagnostics: { code, severity, message, line, endLine?, column?, endColumn? }. column/endColumn are 1-based UTF-16 units,
-// given for token-level codes (see the spec). Lines are 1-based and count the front matter. Same codes, severities, lines and columns as fwmd.lua.
+// Diagnostics: { code, severity, message, line, endLine?, column?, endColumn? }.
+// Lines are 1-based and count front matter; column/endColumn are 1-based UTF-16 units.
 const diagnostics = check(documentText);           // check(text, { ignore: ['fwmd.ws.undeclared'] }) drops codes
 for (const d of diagnostics) showMarker(d.line, d.severity, d.code, d.message);
 
-// At the cursor: the writing system of the enclosing span, div or gloss tier.
-// check() does not return the front matter; parseFrontMatter() does: { frontMatter, lines }.
+// At the cursor: the writing system of the enclosing span, div, or gloss tier.
 const { frontMatter } = parseFrontMatter(documentText);
 const ws = resolveWritingSystem('seh', frontMatter);
-// { tag, name?, font?, direction?, keyboard? }: switch the font, text direction and keyboard to match.
+// { tag, name?, font?, direction?, keyboard? }
 ```
 
 Notes for editor authors:
 
-- Call `check` on each change; it parses the whole document, in milliseconds for a chapter.
-- Token-level diagnostics (`fwmd.lang.*`, `fwmd.ws.undeclared`, `fwmd.gloss.*`, `fwmd.ref.unknown`, `fwmd.link.bad-guid`) have `column` and `endColumn`: 1-based UTF-16 units on `line`, `endColumn` just past the token, so a VS Code range is `(line - 1, column - 1)` to `(line - 1, endColumn - 1)`. Front matter and version diagnostics are line-only, and `column` can be missing if the token cannot be found, so fall back to the whole line. `endLine` is given rarely (an empty `.example` group).
-- `line` is the line of the offending token: for a span over several lines, the line of its attribute block.
-- `resolveWritingSystem` takes a tag, not a class. The caller maps `.v` to the front matter's `vernacular` and `.a` to `analysis` before calling.
-- An element's own `dir=` beats every resolution step, so apply it after the result.
-- Resolution follows the spec order as far as it is implemented: front matter (step 1), the language's likely script from SIL langtags (step 3), then the built-in script defaults for direction and font (step 4). Step 2 (project LDML) is not implemented; supply those writing systems yourself. A property with no answer is left out, and `keyboard` comes only from front matter (`keyman:<id>` or `system:<layout>`; `keyboardRef` is the parsed form).
-- Malformed attribute blocks such as `[d]{lang=q q}` are plain text in Pandoc and here, so they get no diagnostic and no writing system.
-- `node packages/markdown-it-fwmd/dist/cjs/cli.js --check file.md` prints the diagnostics as JSON lines on stderr, as `fwmd.lua` does, and exits 1 on an error.
+- Call `check()` on each change; it parses a chapter-sized document in milliseconds.
+- Token-level diagnostics (`fwmd.lang.*`, `fwmd.ws.undeclared`, `fwmd.gloss.*`, `fwmd.ref.unknown`, `fwmd.link.bad-guid`) include `column` and `endColumn` (1-based UTF-16 units on `line`, `endColumn` just past the token), so a VS Code range is `(line - 1, column - 1)` to `(line - 1, endColumn - 1)`. Front-matter and version diagnostics are line-only, and `column` may be omitted if a token cannot be located; fall back to the whole line. `endLine` appears rarely (such as an empty `.example` group).
+- `line` is the line of the offending token; for a multi-line span, it is the line of its attribute block.
+- `resolveWritingSystem` takes a BCP 47 tag, not a class. Map `.v` to the front matter's `vernacular` and `.a` to `analysis` before calling.
+- An element's own `dir=` overrides every resolution step; apply it after `resolveWritingSystem`.
+- Resolution follows ADR 0005 in order: front matter (step 1), SIL `langtags` likely script (step 3), and built-in script defaults for direction and font (step 4). Step 2 (project LDML) is supplied by the host or companion extension. `keyboard` comes only from front matter (`keyman:<id>` or `system:<layout>`; `keyboardRef` is the parsed form).
+- Malformed attribute blocks such as `[d]{lang=q q}` are plain text in Pandoc and `markdown-it-fwmd`, so they produce no diagnostic and no writing system.
+- `npx fwmd-html --check file.md` (or `node packages/markdown-it-fwmd/dist/cjs/cli.js --check file.md`) prints diagnostics as JSON lines on stderr like `fwmd.lua` and exits `1` on errors.
 
-Render: `pandoc -f commonmark_x-smart-emoji-alerts-tex_math_dollars-definition_lists-task_lists-implicit_header_references -L filters/fwmd.lua -t html file.md`. Check: see the spec's "Check mode".
+Render with Pandoc: `pandoc -f commonmark_x-smart-emoji-alerts-tex_math_dollars-definition_lists-task_lists-implicit_header_references -L filters/fwmd.lua -t html file.md`. See `spec/fwmd.md` ("Check mode") for filter checking flags.

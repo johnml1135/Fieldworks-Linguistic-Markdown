@@ -18,12 +18,14 @@ import {
   extractFwmdAttrs,
   formatAttrBlock,
   formatAttrValue,
+  formatShortcut,
   fwmdSchema,
   getActiveWritingSystemFromState,
   getDiagnosticsAtPos,
   getExampleGroupNumber,
   getExampleNumber,
   insertGlossExample,
+  isMacPlatform,
   parseFwmd,
   serializeFwmd,
   setCurrentSourceModeMeta,
@@ -1611,4 +1613,219 @@ test('example-numbers plugin: nested .example fenced_div numbering, invalid glos
   assert.equal(getExampleGroupNumber(state, divs['inner-only'].pos), '(3)');
   assert.equal(getExampleNumber(state, gloss.i3.pos), '(3a)');
   assert.equal(getExampleNumber(state, gloss.top2.pos), '(4)');
+});
+
+test('SourceMap: aligns 1-3 space indented and blockquoted fenced code blocks cleanly', () => {
+  const src = [
+    '  ```js',
+    '  const alpha = 1;',
+    '  const beta = 2;',
+    '  ```',
+    '',
+    '   ~~~ts',
+    '   let gamma = 3;',
+    '   let delta = 4;',
+    '   ~~~',
+    '',
+    '  ```txt',
+    'unindented line',
+    '  ```',
+    '',
+    '> ```js',
+    '> const quoted1 = 1;',
+    '> const quoted2 = 2;',
+    '> ```',
+    '>',
+    '> after quote code',
+    '',
+    '> > ```',
+    '> > nested1',
+    '> > nested2',
+    '> > ```',
+    '',
+    '    indented1',
+    '    indented2',
+  ].join('\n');
+
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  for (const needle of [
+    'const alpha = 1;',
+    'const beta = 2;',
+    'let gamma = 3;',
+    'let delta = 4;',
+    'unindented line',
+    'const quoted1 = 1;',
+    'const quoted2 = 2;',
+    'after quote code',
+    'nested1',
+    'nested2',
+    'indented1',
+    'indented2',
+  ]) {
+    const mdStart = src.indexOf(needle);
+    assert.ok(mdStart >= 0, `expected "${needle}" in src`);
+    const pmStart = parsed.sourceMap.mdToPm(mdStart);
+    const pmEnd = parsed.sourceMap.mdToPm(mdStart + needle.length);
+    assert.equal(
+      parsed.doc.textBetween(pmStart, pmEnd),
+      needle,
+      `mdToPm must map "${needle}" accurately`,
+    );
+    assert.equal(parsed.sourceMap.pmToMd(pmStart), mdStart, `pmToMd start for "${needle}"`);
+    assert.equal(
+      parsed.sourceMap.pmToMd(pmEnd),
+      mdStart + needle.length,
+      `pmToMd end for "${needle}"`,
+    );
+  }
+});
+
+test('shortcut.ts: formatShortcut & isMacPlatform handle Mac, iPad, non-Mac, and missing navigator', () => {
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { platform: 'MacIntel', userAgent: 'Mozilla/5.0' },
+    });
+    assert.equal(isMacPlatform(), true);
+    assert.equal(formatShortcut('Mod+Alt+1'), '⌘+Alt+1');
+
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { platform: '', userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_0)' },
+    });
+    assert.equal(isMacPlatform(), true);
+    assert.equal(formatShortcut('Mod+Shift+G'), '⌘+Shift+G');
+
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { platform: 'Win32', userAgent: 'Windows' },
+    });
+    assert.equal(isMacPlatform(), false);
+    assert.equal(formatShortcut('Mod+B'), 'Ctrl+B');
+
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: undefined,
+    });
+    assert.equal(isMacPlatform(), false);
+    assert.equal(formatShortcut('Mod+Z'), 'Ctrl+Z');
+  } finally {
+    if (origDesc) {
+      Object.defineProperty(globalThis, 'navigator', origDesc);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+});
+
+test('diagnostics plugin: covers error/warning/info severities, point/atom/cross-block ranges, and suppression options', () => {
+  // Empty doc handles diagnostics safely without throwing
+  const emptyParsed = parseFwmd('');
+  assert.equal(emptyParsed.ok, true);
+  if (emptyParsed.ok) {
+    let emptyState = EditorState.create({
+      schema: fwmdSchema,
+      doc: emptyParsed.doc,
+      plugins: [diagnosticsPlugin({ ignoreDiagnosticSourcesInVernacular: ['cSpell'] })],
+    });
+    emptyState = emptyState.apply(
+      emptyState.tr.setMeta(setDiagnosticsMeta, {
+        version: 1,
+        sourceMap: emptyParsed.sourceMap,
+        diagnostics: [{ from: 0, to: 0, message: 'empty point', severity: 'error' }],
+      }),
+    );
+    assert.ok(emptyState);
+  }
+
+  const src = [
+    '---',
+    'fwmd: 1',
+    'vernacular: ta',
+    'analysis: en',
+    '---',
+    '',
+    'Alpha beta.',
+    '',
+    'Gamma [தமிழ்]{.v}.',
+    '',
+    '```{.gloss #g1}',
+    '\\tx-ta  வீடு',
+    '```',
+  ].join('\n');
+
+  const parsed = parseFwmd(src);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  let state = EditorState.create({
+    schema: fwmdSchema,
+    doc: parsed.doc,
+    plugins: [
+      wsDecorationsPlugin(),
+      diagnosticsPlugin({ ignoreDiagnosticSourcesInVernacular: ['cSpell'] }),
+    ],
+  });
+
+  const fmStart = 0;
+  const alphaStart = src.indexOf('Alpha');
+  const betaEnd = src.indexOf('beta.') + 'beta.'.length;
+  const glossStart = src.indexOf('```{.gloss');
+  const tamilWordStart = src.indexOf('தமிழ்');
+
+  state = state.apply(
+    state.tr.setMeta(setDiagnosticsMeta, {
+      version: 1,
+      sourceMap: parsed.sourceMap,
+      diagnostics: [
+        { from: fmStart, to: fmStart + 3, message: 'fm error', severity: 'error' },
+        { from: alphaStart, to: alphaStart, message: 'point start', severity: 'warning' },
+        { from: betaEnd, to: betaEnd, message: 'point end', severity: 'info' },
+        {
+          from: alphaStart,
+          to: glossStart + 5,
+          message: 'cross block warning',
+          severity: 'warning',
+        },
+        { from: glossStart + 2, to: glossStart + 4, message: 'gloss err', severity: 'error' },
+        {
+          from: tamilWordStart,
+          to: tamilWordStart + 'தமிழ்'.length,
+          message: 'suppressed cSpell',
+          severity: 'info',
+          source: 'cSpell',
+        },
+      ],
+    }),
+  );
+
+  const decos = diagnosticsPluginKey.getState(state).decorations.find();
+  const classes = decos.map((d) => d.type.attrs.class);
+  assert.ok(classes.includes('fwmd-diag-error'));
+  assert.ok(classes.includes('fwmd-diag-warning'));
+  assert.ok(classes.includes('fwmd-diag-info'));
+  // cSpell on Tamil vernacular span is suppressed
+  assert.equal(
+    decos.some((d) => d.spec?.diagnostic?.message === 'suppressed cSpell'),
+    false,
+  );
+
+  // Clearing ignored sources via setIgnoreDiagnosticSourcesMeta un-suppresses cSpell live
+  state = state.apply(state.tr.setMeta(setIgnoreDiagnosticSourcesMeta, []));
+  assert.equal(
+    diagnosticsPluginKey
+      .getState(state)
+      .decorations.find()
+      .some((d) => d.spec?.diagnostic?.message === 'suppressed cSpell'),
+    true,
+  );
+
+  // Re-enabling cSpell suppression & changing host analysis WS to non-Latin RTL via setWritingSystemsMeta
+  state = state.apply(state.tr.setMeta(setIgnoreDiagnosticSourcesMeta, ['cSpell']));
+  state = state.apply(state.tr.setMeta(setWritingSystemsMeta, { en: { direction: 'rtl' } }));
+  assert.ok(diagnosticsPluginKey.getState(state));
 });

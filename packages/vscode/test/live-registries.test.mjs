@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
 import test from 'node:test';
-import { loadTs } from './_load.mjs';
+import * as fwmdEditor from '@fwmd/editor';
+import { buildSync } from 'esbuild';
+import { JSDOM } from 'jsdom';
+import { loadTs, pkgDir } from './_load.mjs';
 
 const {
   PickerRegistry,
@@ -12,6 +17,30 @@ const {
 } = loadTs('src/live-registries.ts');
 const { LiveSessionSync, computeMinimalTextChange } = loadTs('src/live-session-sync.ts');
 const { hasMatchingCodeBlockFence } = loadTs('src/webview/custom-block-match.ts');
+
+function loadWebviewClient() {
+  const absPath = resolve(pkgDir, 'src/webview/client.ts');
+  const res = buildSync({
+    entryPoints: [absPath],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node22',
+    packages: 'external',
+    write: false,
+  });
+  const baseReq = createRequire(absPath);
+  const customReq = (specifier) => {
+    if (specifier === '@fwmd/editor') return fwmdEditor;
+    return baseReq(specifier);
+  };
+  const mod = { exports: {} };
+  const fn = new Function('exports', 'require', 'module', '__filename', '__dirname', res.outputFiles[0].text);
+  fn(mod.exports, customReq, mod, absPath, dirname(absPath));
+  return mod.exports;
+}
+
+const { mountWebviewClient } = loadWebviewClient();
 
 test('PickerRegistry register, resolve, dispose, and throwing provider isolation', async () => {
   const reg = new PickerRegistry();
@@ -388,4 +417,445 @@ test('hasMatchingCodeBlockFence detects fenced blocks matching newly registered 
   assert.equal(hasMatchingCodeBlockFence('~~~{.chart #c1}\ndata\n~~~', langs), true);
   assert.equal(hasMatchingCodeBlockFence('```javascript\nconsole.log(1)\n```', langs), false);
   assert.equal(hasMatchingCodeBlockFence('Inline `motif` code only', langs), false);
+});
+
+test('LiveSessionSync dispose(), beginApply/finishApply edge branches, and parseCommandUri edge cases', async () => {
+  const sync = new LiveSessionSync('base');
+
+  // Pre-ready host change suppresses setText action
+  assert.deepEqual(sync.onHostDocumentChanged('pre-ready', true), {
+    action: null,
+    cancelDebounce: true,
+  });
+  assert.equal(sync.beginApply('pre-ready').kind, 'noop');
+
+  sync.markReady('base');
+  assert.equal(sync.completeFlushRequest(999, 'missing'), false);
+
+  // beginApply / finishApply in-flight guards
+  assert.throws(() => sync.finishApply(true, 'base', true), /no apply is in flight/);
+  sync.onWebviewChange('next', [{ from: 0, to: 4, insert: 'next' }], 1);
+  assert.equal(sync.beginApply('base').kind, 'apply');
+  assert.throws(() => sync.beginApply('base'), /already in flight/);
+
+  // finishApply(true) with unexpected settledDocText reconciles to host
+  assert.deepEqual(sync.finishApply(true, 'host-changed', true), {
+    action: { type: 'setText', text: 'host-changed', editable: true },
+    continueLoop: false,
+  });
+  assert.equal(sync.isApplying, false);
+
+  // Unchanged host change returns null action and cancelDebounce: false
+  assert.deepEqual(sync.onHostDocumentChanged('host-changed', true), {
+    action: null,
+    cancelDebounce: false,
+  });
+
+  // Single step with empty changes and mismatched prevText falls back to computeMinimalTextChange
+  sync.onWebviewChange('host-changed!', [], 2);
+  const diffPlan = sync.beginApply('host-changed');
+  assert.equal(diffPlan.kind, 'apply');
+  assert.deepEqual(diffPlan.changes, [{ from: 12, to: 12, insert: '!' }]);
+  assert.deepEqual(sync.finishApply(true, 'host-changed!', true), {
+    action: null,
+    continueLoop: true,
+  });
+
+  // parseCommandUri edge cases
+  const uris = [
+    'https://example.com',
+    'command://authority/vern.fromHost?%5B1%5D',
+    'command:/vern.slash#section',
+    'command:%E0%A4%A?42',
+    'command:vern.badPercentQuery?%E0%A4%A',
+  ];
+  sync.setAllowedHoverCommands(uris);
+  assert.equal(sync.resolveHoverCommand('https://example.com'), null);
+  assert.deepEqual(sync.resolveHoverCommand('command://authority/vern.fromHost?%5B1%5D'), {
+    commandId: 'vern.fromHost',
+    args: [1],
+  });
+  assert.deepEqual(sync.resolveHoverCommand('command:/vern.slash#section'), {
+    commandId: 'vern.slash',
+    args: [],
+  });
+  assert.deepEqual(sync.resolveHoverCommand('command:%E0%A4%A?42'), {
+    commandId: '%E0%A4%A',
+    args: [42],
+  });
+  assert.equal(sync.resolveHoverCommand('command:vern.badPercentQuery?%E0%A4%A'), null);
+
+  // dispose() with pending changes resolves flush waiters and returns true once
+  let waiterResult = 'unset';
+  sync.onWebviewChange('dirty', [{ from: 0, to: 13, insert: 'dirty' }], 3);
+  sync.beginFlushRequest((val) => {
+    waiterResult = val;
+  });
+  assert.equal(sync.dispose(), true);
+  assert.equal(sync.disposed, true);
+  assert.equal(waiterResult, undefined);
+  assert.equal(sync.dispose(), false);
+  assert.equal(sync.shouldRequestFlush(true, true), false);
+  assert.deepEqual(sync.onHostDocumentChanged('after-dispose', true), {
+    action: null,
+    cancelDebounce: true,
+  });
+  assert.equal(sync.resolveHoverCommand('command:/vern.slash#section'), null);
+
+  const cleanSync = new LiveSessionSync('clean');
+  cleanSync.markReady('clean');
+  assert.equal(cleanSync.dispose(), false);
+});
+
+function createWebviewHarness(opts = {}) {
+  const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>');
+  const root = dom.window.document.getElementById('app');
+  const posted = [];
+  const listeners = new Set();
+  const mountCalls = [];
+  const htmlRenderCalls = [];
+
+  const createEditor = (container, initialText, editorOpts) => {
+    let text = initialText;
+    let editable = editorOpts.editable;
+    let writingSystems = editorOpts.writingSystems;
+    let activeWs = { tag: 'en', kind: 'analysis', effective: { tag: 'en', dir: 'ltr' } };
+    const diagnostics = [];
+    const revealed = [];
+    const commands = [];
+    const ignoredSources = [...(editorOpts.ignoreDiagnosticSourcesInVernacular ?? [])];
+
+    const instance = {
+      container,
+      opts: editorOpts,
+      diagnostics,
+      revealed,
+      commands,
+      ignoredSources,
+      destroyed: false,
+      getText: () => text,
+      setText: (next) => {
+        text = next;
+      },
+      setEditable: (next) => {
+        editable = next;
+      },
+      isEditable: () => editable,
+      setWritingSystems: (next) => {
+        writingSystems = next;
+      },
+      getWritingSystems: () => writingSystems,
+      setIgnoreDiagnosticSourcesInVernacular: (sources) => {
+        ignoredSources.splice(0, ignoredSources.length, ...sources);
+      },
+      setDiagnostics: (diags, version) => {
+        diagnostics.push({ diags, version });
+      },
+      revealRange: (from, to) => {
+        revealed.push({ from, to });
+      },
+      toggleWritingSystem: (arg) => {
+        commands.push(['toggleWritingSystem', arg]);
+      },
+      exitWritingSystem: () => {
+        commands.push(['exitWritingSystem']);
+      },
+      insertGlossExample: () => {
+        commands.push(['insertGlossExample']);
+      },
+      getActiveWritingSystem: () => activeWs,
+      setActiveWritingSystem: (next) => {
+        activeWs = next;
+      },
+      destroy: () => {
+        instance.destroyed = true;
+      },
+    };
+    mountCalls.push(instance);
+    return instance;
+  };
+
+  const handle = mountWebviewClient(root, {
+    postMessage: (msg) => posted.push(msg),
+    onMessage: (fn) => {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    createEditor,
+    renderSanitizedHtml: (target, html, policy) => {
+      htmlRenderCalls.push({ target, html, policy });
+      target.innerHTML = html;
+    },
+    requestTimeoutMs: opts.requestTimeoutMs,
+    pickerTimeoutMs: opts.pickerTimeoutMs,
+  });
+
+  return {
+    dom,
+    root,
+    posted,
+    mountCalls,
+    htmlRenderCalls,
+    handle,
+    send: (msg) => {
+      for (const fn of [...listeners]) fn(msg);
+    },
+    latestEditor: () => mountCalls.at(-1),
+  };
+}
+
+test('mountWebviewClient handles init, commands, diagnostics, writing systems, flushRequest, openAsText, and hoverCommand', () => {
+  const h = createWebviewHarness();
+
+  assert.deepEqual(h.posted, [{ type: 'ready' }]);
+  h.send({ type: 'flushRequest', id: 1 });
+  assert.deepEqual(h.posted.at(-1), { type: 'flushDone', id: 1, text: '' });
+
+  h.send({
+    type: 'init',
+    text: '---\nfwmd: 1\n---\nHello',
+    editable: true,
+    writingSystems: { seh: { font: 'Andika' } },
+    diagnostics: [{ from: 0, to: 1, severity: 'error', message: 'bad', source: 'fwmd' }],
+    diagnosticsVersion: 1,
+    nativeSource: true,
+    ignoreDiagnosticSourcesInVernacular: ['cSpell'],
+  });
+
+  const ed = h.latestEditor();
+  assert.ok(ed);
+  assert.equal(ed.diagnostics.length, 1);
+  assert.equal(h.posted.at(-1)?.type, 'activeWs');
+
+  ed.opts.onRequestNativeSource?.();
+  assert.deepEqual(h.posted.at(-1), { type: 'openAsText' });
+
+  ed.opts.onHoverCommand('command:vern.inspect?%5B1%5D');
+  assert.deepEqual(h.posted.at(-1), {
+    type: 'hoverCommand',
+    uri: 'command:vern.inspect?%5B1%5D',
+  });
+
+  h.send({ type: 'setWritingSystems', writingSystems: { ar: { direction: 'rtl' } } });
+  assert.deepEqual(ed.getWritingSystems(), { ar: { direction: 'rtl' } });
+  assert.equal(h.posted.at(-1)?.type, 'activeWs');
+
+  h.send({ type: 'setIgnoreDiagnosticSources', sources: ['cSpell', 'ltex'] });
+  assert.deepEqual(ed.ignoredSources, ['cSpell', 'ltex']);
+
+  h.send({
+    type: 'setDiagnostics',
+    diagnostics: [{ from: 1, to: 2, severity: 'warning', message: 'w', source: 'fwmd' }],
+    version: 2,
+  });
+  assert.equal(ed.diagnostics.length, 2);
+
+  h.send({ type: 'revealRange', from: 3, to: 9 });
+  assert.deepEqual(ed.revealed, [{ from: 3, to: 9 }]);
+
+  h.send({ type: 'command', command: 'toggleVernacular' });
+  h.send({ type: 'command', command: 'toggleAnalysis' });
+  h.send({ type: 'command', command: 'exitSpan' });
+  h.send({ type: 'command', command: 'insertGloss' });
+  assert.deepEqual(ed.commands, [
+    ['toggleWritingSystem', { via: 'v' }],
+    ['toggleWritingSystem', { via: 'a' }],
+    ['exitWritingSystem'],
+    ['insertGlossExample'],
+  ]);
+
+  h.send({ type: 'flushRequest', id: 42 });
+  assert.deepEqual(h.posted.at(-1), {
+    type: 'flushDone',
+    id: 42,
+    text: '---\nfwmd: 1\n---\nHello',
+  });
+
+  h.handle.dispose();
+});
+
+test('mountWebviewClient manages non-fwmd banner show/dismiss, error recovery via setText, and editable toggle', () => {
+  const h = createWebviewHarness();
+
+  // Plain non-empty markdown shows dismissible info banner
+  h.send({
+    type: 'init',
+    text: '# Plain markdown',
+    editable: true,
+    writingSystems: {},
+    diagnostics: [],
+    diagnosticsVersion: 0,
+  });
+
+  let banner = h.root.querySelector('.fwmd-host-banner.is-info');
+  assert.ok(banner);
+  assert.equal(banner.getAttribute('role'), 'status');
+
+  // Clicking "Open as Plain Text" emits openAsText
+  const buttons = [...banner.querySelectorAll('button')];
+  buttons[0].click();
+  assert.deepEqual(h.posted.at(-1), { type: 'openAsText' });
+
+  // Clicking "Dismiss" hides banner and keeps it dismissed on local edits
+  buttons[1].click();
+  assert.equal(h.root.querySelector('.fwmd-host-banner'), null);
+
+  const ed = h.latestEditor();
+  ed.opts.onChange({ text: '# Still plain', changes: [], version: 1 });
+  assert.equal(h.root.querySelector('.fwmd-host-banner'), null);
+  assert.equal(h.posted.at(-1)?.type, 'change');
+
+  // Error banner overrides info notice and is non-dismissible
+  ed.opts.onError({ reason: 'parse', message: 'Broken gloss', line: 3 });
+  const alertBanner = h.root.querySelector('.fwmd-host-banner');
+  assert.ok(alertBanner);
+  assert.equal(alertBanner.classList.contains('is-info'), false);
+  assert.equal(alertBanner.getAttribute('role'), 'alert');
+  assert.equal(alertBanner.querySelectorAll('button').length, 1);
+  assert.deepEqual(h.posted.at(-1), {
+    type: 'error',
+    reason: 'parse',
+    message: 'Broken gloss',
+    line: 3,
+  });
+
+  // setText clears error, updates editable, switches to fwmd: 1 (resetting infoBannerDismissed), and emits versionSync
+  h.send({
+    type: 'setText',
+    text: '---\nfwmd: 1\n---\nRecovered',
+    editable: false,
+  });
+  assert.equal(ed.isEditable(), false);
+  assert.equal(h.root.querySelector('.fwmd-host-banner'), null);
+  assert.deepEqual(h.posted.at(-1), { type: 'versionSync', version: 2 });
+
+  // Removing fwmd: 1 shows info banner again because infoBannerDismissed was reset
+  h.send({ type: 'setText', text: '# Plain again' });
+  assert.ok(h.root.querySelector('.fwmd-host-banner.is-info'));
+
+  // Empty text clears banner; setEditable toggles editable
+  h.send({ type: 'setText', text: '   ' });
+  assert.equal(h.root.querySelector('.fwmd-host-banner'), null);
+  h.send({ type: 'setEditable', editable: true });
+  assert.equal(ed.isEditable(), true);
+
+  h.handle.dispose();
+});
+
+test('mountWebviewClient handles setCustomBlockLanguages remounts and custom block rendering lifecycle', async () => {
+  const h = createWebviewHarness();
+
+  h.send({
+    type: 'init',
+    text: '---\nfwmd: 1\n---\n\n```motif\nverb\n```\n',
+    editable: true,
+    writingSystems: {},
+    diagnostics: [],
+    diagnosticsVersion: 0,
+    customBlockLanguages: [],
+  });
+  assert.equal(h.mountCalls.length, 1);
+
+  // Unmatched language does not trigger remount
+  h.send({ type: 'setCustomBlockLanguages', languages: ['other'] });
+  assert.equal(h.mountCalls.length, 1);
+
+  // Matching language triggers remount and emits versionSync: 0
+  h.send({ type: 'setCustomBlockLanguages', languages: ['Motif'] });
+  assert.equal(h.mountCalls.length, 2);
+  assert.equal(h.mountCalls[0].destroyed, true);
+  assert.deepEqual(h.posted.at(-1), { type: 'versionSync', version: 0 });
+
+  const ed = h.latestEditor();
+  assert.equal(
+    ed.opts.renderCustomBlock({ language: 'unknown', info: 'unknown', body: 'x', editable: true }),
+    null,
+  );
+
+  // Render custom block with text reply then update with html reply
+  const block = ed.opts.renderCustomBlock({
+    language: 'Motif',
+    info: 'motif',
+    body: 'verb',
+    editable: true,
+  });
+  assert.ok(block);
+  assert.equal(block.dom.textContent, 'verb');
+
+  const req1 = h.posted.at(-1);
+  assert.equal(req1.type, 'customBlockRequest');
+  h.send({ type: 'customBlockReply', id: req1.id, rendered: { text: 'Rendered text' } });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(block.dom.textContent, 'Rendered text');
+
+  block.update('verb2', false);
+  const req2 = h.posted.at(-1);
+  h.send({ type: 'customBlockReply', id: req2.id, rendered: { html: '<b>HTML</b>' } });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(h.htmlRenderCalls.length, 1);
+  assert.equal(block.dom.innerHTML, '<b>HTML</b>');
+
+  // Destroyed block ignores late replies
+  block.update('verb3');
+  const req3 = h.posted.at(-1);
+  block.destroy();
+  h.send({ type: 'customBlockReply', id: req3.id, rendered: { text: 'Should be ignored' } });
+  await Promise.resolve();
+  assert.equal(block.dom.innerHTML, '<b>HTML</b>');
+
+  h.handle.dispose();
+});
+
+test('mountWebviewClient resolves request replies, times out cleanly, and cleans up timers on dispose', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = createWebviewHarness();
+
+  h.send({
+    type: 'init',
+    text: '---\nfwmd: 1\n---\n',
+    editable: true,
+    writingSystems: {},
+    diagnostics: [],
+    diagnosticsVersion: 0,
+  });
+  const ed = h.latestEditor();
+
+  // Normal request/reply roundtrips
+  const hoverP = ed.opts.getHover(5);
+  const hoverReq = h.posted.at(-1);
+  assert.equal(hoverReq.type, 'hoverRequest');
+  h.send({ type: 'hoverReply', id: hoverReq.id, hover: { contents: 'Info' } });
+  assert.deepEqual(await hoverP, { contents: 'Info' });
+
+  const actionsP = ed.opts.getCodeActions(1, 4);
+  const actionsReq = h.posted.at(-1);
+  assert.equal(actionsReq.type, 'codeActionsRequest');
+  h.send({ type: 'codeActionsReply', id: actionsReq.id, actions: [{ title: 'Fix', edit: [] }] });
+  assert.deepEqual(await actionsP, [{ title: 'Fix', edit: [] }]);
+
+  const pickerP = ed.opts.openPicker({ kind: 'link' });
+  const pickerReq = h.posted.at(-1);
+  assert.equal(pickerReq.type, 'pickerRequest');
+  h.send({ type: 'pickerReply', id: pickerReq.id, result: { href: 'entry:1', text: 'One' } });
+  assert.deepEqual(await pickerP, { href: 'entry:1', text: 'One' });
+
+  // Timeout resolves with fallback
+  const timedOutHover = ed.opts.getHover(10);
+  const timedOutActions = ed.opts.getCodeActions(0, 2);
+  t.mock.timers.tick(10_000);
+  assert.equal(await timedOutHover, null);
+  assert.deepEqual(await timedOutActions, []);
+
+  // Dispose settles any still-pending picker request and ignores subsequent host messages
+  const pendingPicker = ed.opts.openPicker({ kind: 'link' });
+  h.handle.dispose();
+  assert.equal(await pendingPicker, null);
+  assert.equal(ed.destroyed, true);
+
+  const countBefore = h.posted.length;
+  h.send({ type: 'flushRequest', id: 999 });
+  assert.equal(h.posted.length, countBefore);
+  h.handle.dispose(); // idempotent
 });

@@ -1,0 +1,86 @@
+# @fwmd/editor
+
+Host-agnostic ProseMirror WYSIWYG editor for **FieldWorks Markdown (FWMD)** — designed for embedding in VS Code webviews, Motif, Vern, Paratext 10, and web apps with zero `vscode`, `node:*`, or `react` runtime dependencies.
+
+![Rich Text Editor showing dual fonts, fenced divs, and FLEx interlinear gloss](https://raw.githubusercontent.com/johnml1135/Fieldworks-Markdown/main/docs/images/editor-rich-light.png)
+
+*Rich WYSIWYG mode: dual fonts, quiet accent-bar fenced divs, and a wrapping FLEx-style interlinear gloss.*
+
+## Install
+
+```sh
+npm install @fwmd/editor
+```
+
+## Entrypoints
+
+| Import | Contents |
+|---|---|
+| `@fwmd/editor` | `createFwmdEditor`, `createFwmdEditorState`, `renderSanitizedHtml`, `sanitizeHtmlToFragment`, `renderHoverContent`, `CUSTOM_BLOCK_HTML_POLICY`, `HOVER_HTML_POLICY`, `highlightFwmd`, gloss helpers, ProseMirror commands, and slash/menu-search controllers |
+| `@fwmd/editor/core` | Headless schema, parser, serializer, and mapping helpers (`fwmdSchema`, `parseFwmd`, `serializeFwmd`, `SourceMap`, `LineIndex`, `extractFwmdAttrs`) — no ProseMirror view or DOM toolbar |
+| `@fwmd/editor/style.css` | Complete editor, toolbar, FLEx gloss grid, syntax overlay, and `@container` responsive styles |
+
+## Quick start
+
+```ts
+import '@fwmd/editor/style.css';
+import { createFwmdEditor } from '@fwmd/editor';
+
+const editor = createFwmdEditor(containerElement, markdownText, {
+  editable: true,
+  toolbar: 'full', // 'full' | 'compact' | 'none'
+  mode: 'rich',    // 'rich' | 'current' | 'source'
+  ignoreDiagnosticSourcesInVernacular: ['cSpell'],
+  onChange({ text, changes, version }) {
+    hostSave(text, changes, version);
+  },
+  onActiveWritingSystemChange(info) {
+    updateStatusBar(info);
+  },
+});
+```
+
+## `FwmdEditorHost` & `FwmdEditor`
+
+`createFwmdEditor(container, initialText, host)` mounts into any `HTMLElement` and communicates solely through the `FwmdEditorHost` callbacks:
+
+- **Document & mode lifecycle:** `onChange(event)`, `onModeChange(mode)`, `onReady(editor)`, `onError(err)`, and `onRequestNativeSource()` (optional hook called when the user picks `Source` mode, allowing a host like VS Code to hand off to its native text editor).
+- **Writing systems:** `writingSystems` (`Record<string, WritingSystemOverride>`) and `onActiveWritingSystemChange(info)`.
+- **Diagnostics, hover & quick fixes:** `getHover(mdOffset)`, `onHoverCommand(commandUri)`, `getCodeActions(mdFrom, mdTo)`, and `ignoreDiagnosticSourcesInVernacular`.
+- **Host pickers & custom blocks:** `openPicker(req)` (`'link' | 'morpheme' | 'gloss' | 'picture'`) and `renderCustomBlock(ctx)` (for custom fenced code blocks).
+
+The returned `FwmdEditor` handle exposes:
+
+- `getText()`, `setText(text)`, `applyEdits(edits)`, `revealRange(mdFrom, mdTo?)`
+- `setEditable(editable)`, `getMode()`, `setMode(mode)`
+- `setWritingSystems(ws)`, `setIgnoreDiagnosticSourcesInVernacular(sources)`, `setDiagnostics(diagnostics, version?)`
+- `getActiveWritingSystem()`, `toggleWritingSystem(opts)`, `exitWritingSystem()`, `insertGlossExample()`
+- `openMenuSearch()`, `setFormatRowOpen(open)`, `focus()`, `destroy()`
+
+## Sanitization & hover rendering
+
+Hosts supplying HTML hovers or custom fenced-block previews should pass untrusted fragments through the built-in sanitizer helpers:
+
+- `renderSanitizedHtml(target, html, policy)` / `sanitizeHtmlToFragment(doc, html, policy)`
+- `CUSTOM_BLOCK_HTML_POLICY` — strict allowlist for custom block renderers
+- `HOVER_HTML_POLICY` / `renderHoverContent(doc, hover, onCommand)` — sanitizes Markdown or HTML hover content (including morphological parse tables and `command:` action links) into a `DocumentFragment`
+
+![Dark mode Rich Text Editor with morphological parse hover](https://raw.githubusercontent.com/johnml1135/Fieldworks-Markdown/main/docs/images/editor-dark-hover.png)
+
+*Dark theme (`body.vscode-dark` or `.fwmd-theme-dark`) with a sanitized HTML parse table hover.*
+
+## Modes, keyboard menus & responsive layout
+
+- **`Rich` | `Current` | `Source`:** `Current` highlights FWMD syntax inline for the active top-level paragraph using `--fwmd-syn-*` tokens while leaving surrounding blocks and glosses WYSIWYG.
+- **`Alt+/` menu search & `/` slash menu:** `Alt+/` opens searchable keyboard access to formatting, writing systems, tables, glosses, and modes; `/` opens an inline block/linguistics insert menu.
+- **Responsive `@container` layout:** Narrow host containers (under `440px`) automatically switch to a compact top bar, horizontal gloss legend, and horizontally scrollable tables.
+
+![Current paragraph syntax mode with expanded Aa formatting row](https://raw.githubusercontent.com/johnml1135/Fieldworks-Markdown/main/docs/images/editor-current-syntax.png)
+
+![Alt+/ menu action search](https://raw.githubusercontent.com/johnml1135/Fieldworks-Markdown/main/docs/images/editor-menu-search.png)
+
+![Compact responsive layout at 390px](https://raw.githubusercontent.com/johnml1135/Fieldworks-Markdown/main/docs/images/editor-compact-responsive.png)
+
+## Theming
+
+All colors and typography inherit `--vscode-*` variables when hosted in VS Code and fall back to neutral light defaults (or dark syntax tokens under `body.vscode-dark` / `.fwmd-theme-dark`). Override `--fwmd-bg`, `--fwmd-fg`, `--fwmd-muted`, `--fwmd-border`, `--fwmd-surface`, `--fwmd-surface-alt`, `--fwmd-accent`, `--fwmd-ws-fg`, `--fwmd-font-sans`, `--fwmd-font-mono`, or `--fwmd-syn-*` in host CSS to match your application's palette.

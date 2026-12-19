@@ -139,3 +139,75 @@ test('forwards validateLink, normalizeLink, and normalizeLinkText to fwmdParser'
   assert.match(html, /href="command:fwmd\.open"/);
   assert.match(html, />\[norm:https:\/\/example\.org\]</);
 });
+
+test('extractDocUri resolves documentUri, currentDocument (string/Uri-like), and missing env', () => {
+  const seenUris = [];
+  const md = new MarkdownIt({ html: true });
+  createFwmdMarkdownExtender((uri) => {
+    seenUris.push(uri);
+    if (uri === 'file:///doc-uri.fw.md') return { seh: { font: 'DocUriFont' } };
+    if (uri === 'file:///cur-str.fw.md') return { seh: { font: 'CurStrFont' } };
+    if (uri === 'file:///cur-obj.fw.md') return { seh: { font: 'CurObjFont' } };
+    return { seh: { font: 'FallbackFont' } };
+  })(md);
+
+  const doc = ['---', 'fwmd: 1', 'vernacular: seh', '---', '', '[w]{.v}', ''].join('\n');
+
+  // documentUri takes precedence over currentDocument
+  const h1 = md.render(doc, {
+    documentUri: 'file:///doc-uri.fw.md',
+    currentDocument: 'file:///cur-str.fw.md',
+  });
+  assert.match(h1, /font-family: 'DocUriFont'/);
+
+  // currentDocument string
+  const h2 = md.render(doc, { currentDocument: 'file:///cur-str.fw.md' });
+  assert.match(h2, /font-family: 'CurStrFont'/);
+
+  // currentDocument object with custom toString()
+  const h3 = md.render(doc, { currentDocument: { toString: () => 'file:///cur-obj.fw.md' } });
+  assert.match(h3, /font-family: 'CurObjFont'/);
+
+  // currentDocument plain object ({}.toString() === '[object Object]') -> undefined
+  const h4 = md.render(doc, { currentDocument: {} });
+  assert.match(h4, /font-family: 'FallbackFont'/);
+
+  // Missing / non-object env -> undefined
+  md.render(doc);
+  md.render(doc, null);
+
+  assert.deepEqual(seenUris, [
+    'file:///doc-uri.fw.md',
+    'file:///cur-str.fw.md',
+    'file:///cur-obj.fw.md',
+    undefined,
+    undefined,
+    undefined,
+  ]);
+});
+
+test('picks up dynamic writing-system override updates across renders', () => {
+  let overrides = {
+    SEH: { name: 'Sena', font: 'Andika', direction: 'ltr', keyboard: 'seh-k' },
+  };
+  const md = new MarkdownIt({ html: true });
+  createFwmdMarkdownExtender(() => overrides)(md);
+
+  const doc = ['---', 'fwmd: 1', 'vernacular: seh', '---', '', '[nyumba]{.v}', ''].join('\n');
+
+  const html1 = md.render(doc, { documentUri: 'file:///dyn.fw.md' });
+  assert.match(html1, /dir="ltr"/);
+  assert.match(html1, /font-family: 'Andika'/);
+
+  overrides = {
+    seh: { font: 'Gentium Plus', direction: 'rtl' },
+  };
+  const html2 = md.render(doc, { documentUri: 'file:///dyn.fw.md' });
+  assert.match(html2, /dir="rtl"/);
+  assert.match(html2, /font-family: 'Gentium Plus'/);
+
+  overrides = undefined;
+  const html3 = md.render(doc, { documentUri: 'file:///dyn.fw.md' });
+  assert.doesNotMatch(html3, /Gentium Plus/);
+  assert.doesNotMatch(html3, /dir="rtl"/);
+});

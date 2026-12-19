@@ -37,6 +37,16 @@
         "default": "./dist/cjs/check.js"
       }
     },
+    "./gloss": {
+      "import": {
+        "types": "./dist/esm/gloss.d.ts",
+        "default": "./dist/esm/gloss.js"
+      },
+      "require": {
+        "types": "./dist/cjs/gloss.d.ts",
+        "default": "./dist/cjs/gloss.js"
+      }
+    },
     "./package.json": "./package.json"
   },
   "files": [

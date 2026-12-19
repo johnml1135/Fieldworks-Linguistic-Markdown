@@ -39,13 +39,14 @@ export function readMeta(meta: Meta | null, offset = 0): Ctx {
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const escCss = (s: string) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
 function langAttrs(ctx: Ctx, tag: string | null | undefined): string {
   if (!tag) return '';
   const { dir, font } = resolveDirFont(ctx, tag);
   let s = ` lang="${esc(tag)}"`;
   if (dir) s += ` dir="${dir}"`;
-  if (font) s += ` style="font-family: '${esc(font)}'"`;
+  if (font) s += ` style="font-family: '${esc(escCss(font))}'"`;
   return s;
 }
 
@@ -190,7 +191,7 @@ function resolveToken(ctx: Ctx, tok: Token): void {
   if (dir && tok.attrGet('dir') === null) tok.attrSet('dir', dir);
   if (font) {
     const prior = tok.attrGet('style');
-    tok.attrSet('style', `font-family: '${font}'` + (prior ? '; ' + prior : ''));
+    tok.attrSet('style', `font-family: '${escCss(font)}'` + (prior ? '; ' + prior : ''));
   }
 }
 

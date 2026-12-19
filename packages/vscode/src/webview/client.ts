@@ -1,0 +1,456 @@
+import {
+  CUSTOM_BLOCK_HTML_POLICY,
+  createFwmdEditor,
+  renderSanitizedHtml,
+  type CustomBlockContext,
+  type CustomBlockInstance,
+  type EditorCodeAction,
+  type EditorDiagnostic,
+  type EditorHover,
+  type FwmdEditor,
+  type PickerResult,
+  type WritingSystemOverride,
+} from '@fwmd/editor';
+import { hasFwmdMarker } from '../marker.js';
+import type {
+  CustomBlockRenderResult,
+  HostToWebview,
+  WebviewToHost,
+} from '../webview-protocol.js';
+import { hasMatchingCodeBlockFence } from './custom-block-match.js';
+
+export interface WebviewClientHost {
+  postMessage(message: WebviewToHost): void;
+  onMessage(handler: (message: HostToWebview) => void): () => void;
+  createEditor?: typeof createFwmdEditor;
+  renderSanitizedHtml?: typeof renderSanitizedHtml;
+  requestTimeoutMs?: number;
+  pickerTimeoutMs?: number;
+}
+
+export interface WebviewClientHandle {
+  dispose(): void;
+}
+
+interface PendingRequest {
+  resolve: (value: unknown) => void;
+  timer: ReturnType<typeof setTimeout>;
+  fallback: unknown;
+}
+
+/**
+ * Mounts the FWMD webview client protocol handler, status/error banners,
+ * custom-block host bridge, and editor lifecycle inside `root`.
+ */
+export function mountWebviewClient(
+  root: HTMLElement,
+  host: WebviewClientHost,
+): WebviewClientHandle {
+  const doc = root.ownerDocument;
+  const createEditor = host.createEditor ?? createFwmdEditor;
+  const renderHtml = host.renderSanitizedHtml ?? renderSanitizedHtml;
+  const defaultTimeoutMs = host.requestTimeoutMs ?? 10_000;
+  const pickerTimeoutMs = host.pickerTimeoutMs ?? 120_000;
+
+  const bannerSlot = doc.createElement('div');
+  const editorSlot = doc.createElement('div');
+  root.appendChild(bannerSlot);
+  root.appendChild(editorSlot);
+
+  let disposed = false;
+  let editor: FwmdEditor | null = null;
+  let infoBannerDismissed = false;
+  let hasActiveError = false;
+  let customBlockLanguages = new Set<string>();
+  let lastWritingSystems: Record<string, WritingSystemOverride> = {};
+  let lastEditable = true;
+  let lastDiagnostics: EditorDiagnostic[] = [];
+  let lastNativeSource = false;
+  let lastIgnoreDiagnosticSources: string[] = ['cSpell'];
+  let localEditorVersion = 0;
+  let nextRequestId = 1;
+
+  const pendingRequests = new Map<number, PendingRequest>();
+
+  function sendRequest<T>(
+    buildMessage: (id: number) => WebviewToHost,
+    timeoutMs: number,
+    fallback: T,
+  ): Promise<T> {
+    if (disposed) {
+      return Promise.resolve(fallback);
+    }
+    const id = nextRequestId++;
+    return new Promise<T>((resolve) => {
+      const timer = setTimeout(() => {
+        pendingRequests.delete(id);
+        resolve(fallback);
+      }, timeoutMs);
+      pendingRequests.set(id, {
+        resolve: (value) => resolve(value as T),
+        timer,
+        fallback,
+      });
+      host.postMessage(buildMessage(id));
+    });
+  }
+
+  function settleRequest(id: number, value: unknown): void {
+    const entry = pendingRequests.get(id);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    pendingRequests.delete(id);
+    entry.resolve(value);
+  }
+
+  function clearBanners(): void {
+    bannerSlot.textContent = '';
+  }
+
+  function showBanner(opts: {
+    text: string;
+    isInfo: boolean;
+    dismissible?: boolean;
+  }): void {
+    clearBanners();
+    const banner = doc.createElement('div');
+    banner.className = opts.isInfo ? 'fwmd-host-banner is-info' : 'fwmd-host-banner';
+    banner.setAttribute('role', opts.isInfo ? 'status' : 'alert');
+
+    const msgEl = doc.createElement('span');
+    msgEl.className = 'fwmd-host-banner-text';
+    msgEl.textContent = opts.text;
+
+    const actionsEl = doc.createElement('div');
+    actionsEl.className = 'fwmd-host-banner-actions';
+
+    const openTextBtn = doc.createElement('button');
+    openTextBtn.type = 'button';
+    openTextBtn.className = 'fwmd-host-banner-btn';
+    openTextBtn.textContent = 'Open as Plain Text';
+    openTextBtn.addEventListener('click', () => {
+      host.postMessage({ type: 'openAsText' });
+    });
+    actionsEl.appendChild(openTextBtn);
+
+    if (opts.dismissible) {
+      const dismissBtn = doc.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'fwmd-host-banner-btn is-secondary';
+      dismissBtn.textContent = 'Dismiss';
+      dismissBtn.addEventListener('click', () => {
+        infoBannerDismissed = true;
+        clearBanners();
+      });
+      actionsEl.appendChild(dismissBtn);
+    }
+
+    banner.appendChild(msgEl);
+    banner.appendChild(actionsEl);
+    bannerSlot.appendChild(banner);
+  }
+
+  function updateNonFwmdNotice(text: string): void {
+    if (hasActiveError) return;
+    if (hasFwmdMarker(text)) {
+      infoBannerDismissed = false;
+      clearBanners();
+      return;
+    }
+    if (!infoBannerDismissed && text.trim().length > 0) {
+      showBanner({
+        text: 'This file does not declare `fwmd: 1` front matter. You can still edit visually or switch to plain text.',
+        isInfo: true,
+        dismissible: true,
+      });
+    } else if (text.trim().length === 0) {
+      clearBanners();
+    }
+  }
+
+  function renderFallbackCodeBlock(target: HTMLElement, body: string): void {
+    target.textContent = '';
+    const pre = doc.createElement('pre');
+    const code = doc.createElement('code');
+    code.textContent = body;
+    pre.appendChild(code);
+    target.appendChild(pre);
+  }
+
+  function createHostCustomBlock(ctx: CustomBlockContext): CustomBlockInstance | null {
+    const key = ctx.language.trim().toLowerCase();
+    if (!key || !customBlockLanguages.has(key)) {
+      return null;
+    }
+
+    const dom = doc.createElement('div');
+    dom.className = 'fwmd-custom-block-host';
+    renderFallbackCodeBlock(dom, ctx.body);
+
+    let destroyed = false;
+    let seq = 0;
+
+    const refresh = (body: string, editable: boolean) => {
+      const mySeq = ++seq;
+      void sendRequest<CustomBlockRenderResult | null>(
+        (id) => ({
+          type: 'customBlockRequest',
+          id,
+          language: ctx.language,
+          info: ctx.info,
+          body,
+          editable,
+        }),
+        defaultTimeoutMs,
+        null,
+      ).then((rendered) => {
+        if (destroyed || disposed || mySeq !== seq) return;
+        if (!rendered) {
+          renderFallbackCodeBlock(dom, body);
+          return;
+        }
+        if (rendered.text !== undefined) {
+          dom.textContent = rendered.text;
+        } else if (rendered.html !== undefined) {
+          renderHtml(dom, rendered.html, CUSTOM_BLOCK_HTML_POLICY);
+        } else {
+          renderFallbackCodeBlock(dom, body);
+        }
+      });
+    };
+
+    refresh(ctx.body, ctx.editable);
+
+    return {
+      dom,
+      update(body: string, editable?: boolean) {
+        refresh(body, editable ?? ctx.editable);
+      },
+      destroy() {
+        destroyed = true;
+        seq++;
+      },
+    };
+  }
+
+  function mountEditor(msg: Extract<HostToWebview, { type: 'init' }>): void {
+    editor?.destroy();
+    editor = null;
+    hasActiveError = false;
+    localEditorVersion = 0;
+    lastWritingSystems = msg.writingSystems;
+    lastEditable = msg.editable;
+    lastDiagnostics = msg.diagnostics;
+    lastNativeSource = !!msg.nativeSource;
+    lastIgnoreDiagnosticSources = msg.ignoreDiagnosticSourcesInVernacular ?? ['cSpell'];
+    customBlockLanguages = new Set(
+      (msg.customBlockLanguages ?? []).map((lang) => lang.trim().toLowerCase()).filter(Boolean),
+    );
+    updateNonFwmdNotice(msg.text);
+
+    editor = createEditor(editorSlot, msg.text, {
+      writingSystems: msg.writingSystems,
+      editable: msg.editable,
+      ignoreDiagnosticSourcesInVernacular: lastIgnoreDiagnosticSources,
+      onRequestNativeSource: lastNativeSource
+        ? () => host.postMessage({ type: 'openAsText' })
+        : undefined,
+      onChange(event) {
+        hasActiveError = false;
+        localEditorVersion = event.version;
+        updateNonFwmdNotice(event.text);
+        host.postMessage({
+          type: 'change',
+          text: event.text,
+          changes: event.changes,
+          version: event.version,
+        });
+      },
+      onActiveWritingSystemChange(info) {
+        host.postMessage({ type: 'activeWs', info });
+      },
+      getHover(offset) {
+        return sendRequest<EditorHover | null>(
+          (id) => ({ type: 'hoverRequest', id, offset }),
+          defaultTimeoutMs,
+          null,
+        );
+      },
+      onHoverCommand(uri) {
+        host.postMessage({ type: 'hoverCommand', uri });
+      },
+      getCodeActions(from, to) {
+        return sendRequest<EditorCodeAction[]>(
+          (id) => ({ type: 'codeActionsRequest', id, from, to }),
+          defaultTimeoutMs,
+          [],
+        );
+      },
+      openPicker(request) {
+        return sendRequest<PickerResult | null>(
+          (id) => ({ type: 'pickerRequest', id, request }),
+          pickerTimeoutMs,
+          null,
+        );
+      },
+      renderCustomBlock: createHostCustomBlock,
+      onError(error) {
+        hasActiveError = true;
+        showBanner({
+          text: error.message,
+          isInfo: false,
+          dismissible: false,
+        });
+        host.postMessage({
+          type: 'error',
+          reason: error.reason,
+          message: error.message,
+          line: error.line,
+        });
+      },
+    });
+
+    if (Array.isArray(msg.diagnostics) && msg.diagnostics.length > 0) {
+      editor.setDiagnostics(msg.diagnostics, msg.diagnosticsVersion);
+    }
+    host.postMessage({ type: 'activeWs', info: editor.getActiveWritingSystem() });
+  }
+
+  function handleMessage(msg: HostToWebview): void {
+    if (disposed || !msg || typeof msg !== 'object') return;
+
+    switch (msg.type) {
+      case 'init':
+        mountEditor(msg);
+        break;
+      case 'setText': {
+        const prevText = editor?.getText();
+        hasActiveError = false;
+        clearBanners();
+        if (msg.editable !== undefined) {
+          lastEditable = msg.editable;
+          editor?.setEditable(msg.editable);
+        }
+        if (msg.text !== prevText) {
+          lastDiagnostics = [];
+        }
+        editor?.setText(msg.text);
+        if (editor && msg.text !== prevText && !hasActiveError) {
+          localEditorVersion++;
+        }
+        updateNonFwmdNotice(msg.text);
+        host.postMessage({ type: 'versionSync', version: localEditorVersion });
+        break;
+      }
+      case 'setEditable':
+        lastEditable = msg.editable;
+        editor?.setEditable(msg.editable);
+        break;
+      case 'setWritingSystems':
+        lastWritingSystems = msg.writingSystems;
+        editor?.setWritingSystems(msg.writingSystems);
+        if (editor) {
+          host.postMessage({ type: 'activeWs', info: editor.getActiveWritingSystem() });
+        }
+        break;
+      case 'setIgnoreDiagnosticSources':
+        lastIgnoreDiagnosticSources = msg.sources;
+        editor?.setIgnoreDiagnosticSourcesInVernacular?.(msg.sources);
+        break;
+      case 'setDiagnostics':
+        if (msg.version >= localEditorVersion) {
+          lastDiagnostics = msg.diagnostics;
+        }
+        editor?.setDiagnostics(msg.diagnostics, msg.version);
+        break;
+      case 'revealRange':
+        editor?.revealRange(msg.from, msg.to);
+        break;
+      case 'command':
+        if (!editor) break;
+        if (msg.command === 'toggleVernacular') {
+          editor.toggleWritingSystem({ via: 'v' });
+        } else if (msg.command === 'toggleAnalysis') {
+          editor.toggleWritingSystem({ via: 'a' });
+        } else if (msg.command === 'exitSpan') {
+          editor.exitWritingSystem();
+        } else if (msg.command === 'insertGloss') {
+          editor.insertGlossExample();
+        }
+        break;
+      case 'setCustomBlockLanguages': {
+        const nextLanguages = new Set(
+          msg.languages.map((lang) => lang.trim().toLowerCase()).filter(Boolean),
+        );
+        const changed = new Set<string>();
+        for (const lang of nextLanguages) {
+          if (!customBlockLanguages.has(lang)) changed.add(lang);
+        }
+        for (const lang of customBlockLanguages) {
+          if (!nextLanguages.has(lang)) changed.add(lang);
+        }
+        customBlockLanguages = nextLanguages;
+        if (
+          changed.size > 0 &&
+          editor &&
+          !hasActiveError &&
+          hasMatchingCodeBlockFence(editor.getText(), changed)
+        ) {
+          mountEditor({
+            type: 'init',
+            text: editor.getText(),
+            editable: lastEditable,
+            writingSystems: lastWritingSystems,
+            diagnostics: lastDiagnostics,
+            diagnosticsVersion: 0,
+            customBlockLanguages: [...customBlockLanguages],
+            nativeSource: lastNativeSource,
+            ignoreDiagnosticSourcesInVernacular: lastIgnoreDiagnosticSources,
+          });
+          host.postMessage({ type: 'versionSync', version: 0 });
+        }
+        break;
+      }
+      case 'hoverReply':
+        settleRequest(msg.id, msg.hover);
+        break;
+      case 'codeActionsReply':
+        settleRequest(msg.id, msg.actions);
+        break;
+      case 'pickerReply':
+        settleRequest(msg.id, msg.result);
+        break;
+      case 'customBlockReply':
+        settleRequest(msg.id, msg.rendered);
+        break;
+      case 'flushRequest':
+        host.postMessage({
+          type: 'flushDone',
+          id: msg.id,
+          text: editor?.getText() ?? '',
+        });
+        break;
+    }
+  }
+
+  const unsubscribe = host.onMessage(handleMessage);
+  host.postMessage({ type: 'ready' });
+
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      unsubscribe();
+      for (const entry of pendingRequests.values()) {
+        clearTimeout(entry.timer);
+        entry.resolve(entry.fallback);
+      }
+      pendingRequests.clear();
+      editor?.destroy();
+      editor = null;
+      clearBanners();
+      bannerSlot.remove?.();
+      editorSlot.remove?.();
+    },
+  };
+}

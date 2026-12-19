@@ -220,17 +220,66 @@ class BlockAligner {
   private alignCodeBlock(node: PmNode, pmBase: number): void {
     const text = node.textContent;
     if (text.length === 0) return;
-    if (this.raw.startsWith('```', this.mdPos) || this.raw.startsWith('~~~', this.mdPos)) {
+
+    const lineStart = this.raw.lastIndexOf('\n', Math.max(0, this.mdPos - 1)) + 1;
+    const prefixRegion = this.raw.slice(lineStart, this.mdPos);
+    const fenceRe = /^((?: {0,3}> ?)*)( {0,3})(?:```|~~~)/;
+    const fenceMatch =
+      prefixRegion.length === 0 || /^(?: {0,3}> ?)* {0,3}$/.test(prefixRegion)
+        ? fenceRe.exec(this.raw.slice(lineStart))
+        : fenceRe.exec(this.raw.slice(this.mdPos));
+
+    if (fenceMatch) {
+      const quoteDepth = (fenceMatch[1].match(/>/g) ?? []).length;
+      const fenceIndent = fenceMatch[2].length;
       const nl = this.raw.indexOf('\n', this.mdPos);
-      const bodyStart = nl >= 0 ? nl + 1 : this.mdPos;
-      this.runs.push({
-        pmRelFrom: pmBase + 1,
-        pmRelTo: pmBase + 1 + text.length,
-        mdRelFrom: bodyStart,
-        mdRelTo: Math.min(this.raw.length, bodyStart + text.length),
-      });
+      const bodyStart = nl >= 0 ? nl + 1 : this.raw.length;
+
+      if (quoteDepth === 0 && fenceIndent === 0) {
+        const bodyEnd = Math.min(this.raw.length, bodyStart + text.length);
+        this.runs.push({
+          pmRelFrom: pmBase + 1,
+          pmRelTo: pmBase + 1 + text.length,
+          mdRelFrom: bodyStart,
+          mdRelTo: bodyEnd,
+        });
+        const closeStart =
+          bodyEnd < this.raw.length && this.raw[bodyEnd] === '\n' ? bodyEnd + 1 : bodyEnd;
+        const closeNl = this.raw.indexOf('\n', closeStart);
+        this.mdPos = closeNl >= 0 ? closeNl + 1 : this.raw.length;
+        return;
+      }
+
+      let ti = 0;
+      let mi = bodyStart;
+      while (ti < text.length && mi < this.raw.length) {
+        for (let q = 0; q < quoteDepth; q++) {
+          const qm = /^ {0,3}> ?/.exec(this.raw.slice(mi));
+          if (!qm) break;
+          mi += qm[0].length;
+        }
+        let sp = 0;
+        while (sp < fenceIndent && this.raw[mi] === ' ') {
+          mi++;
+          sp++;
+        }
+        const nextNl = text.indexOf('\n', ti);
+        const lineLen = nextNl < 0 ? text.length - ti : nextNl - ti + 1;
+        this.runs.push({
+          pmRelFrom: pmBase + 1 + ti,
+          pmRelTo: pmBase + 1 + ti + lineLen,
+          mdRelFrom: mi,
+          mdRelTo: Math.min(this.raw.length, mi + lineLen),
+        });
+        ti += lineLen;
+        const rawNl = this.raw.indexOf('\n', mi);
+        mi = rawNl >= 0 ? rawNl + 1 : this.raw.length;
+      }
+      const closeNl = this.raw.indexOf('\n', mi);
+      this.mdPos = closeNl >= 0 ? closeNl + 1 : this.raw.length;
       return;
     }
+
     // Indented code block: line by line up to 4 spaces
     let ti = 0;
     let mi = this.mdPos;
@@ -252,6 +301,7 @@ class BlockAligner {
       const rawNl = this.raw.indexOf('\n', mi);
       mi = rawNl >= 0 ? rawNl + 1 : this.raw.length;
     }
+    this.mdPos = mi;
   }
 
   private alignInlineChildren(container: PmNode, pmStart: number): void {

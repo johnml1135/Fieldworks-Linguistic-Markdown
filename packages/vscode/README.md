@@ -1,11 +1,85 @@
 # FieldWorks Markdown for VS Code
 
-Standalone VS Code extension (`johnml1135.fwmd`) for viewing and editing **FieldWorks Markdown** (`.fw.md` / `fwmd: 1`) files alongside companion extensions such as Vern and Motif.
+Standalone VS Code extension (`johnml1135.fwmd`) for viewing and editing **FieldWorks Markdown** (`.fw.md` / `fwmd: 1`) files, with zero required dependencies and optional integration for companion extensions such as **Vern** and **Motif**.
 
-## Features
+![Rich Text Editor in Light Modern with dual fonts, fenced divs, and FLEx interlinear gloss](https://raw.githubusercontent.com/johnml1135/Fieldworks-Markdown/main/docs/images/editor-rich-light.png)
 
-- **Native Markdown preview:** Renders dual fonts on one line, RTL/BiDi isolation, aligned interlinear `{.gloss}` tables, example numbering, and cross-references inside VS Code’s built-in Markdown preview (strictly gated on `fwmd: 1` front matter so ordinary `.md` files are untouched).
-- **WYSIWYG live editor (`fwmd.liveEditor`):** Optional ProseMirror custom editor (*Reopen With → FieldWorks Markdown Editor* or **FieldWorks Markdown: Open in Live Editor**) with per-block verbatim round-trip, dual-font spans, FieldWorks FLEx-style wrapping interlinear gloss editing, collapsible YAML front matter, and source-mapped diagnostics/hover/quick fixes.
-- **Off-thread diagnostics:** Reports all `fwmd.*` errors and warnings via a worker thread without blocking the editor.
-- **Syntax highlighting:** TextMate grammar injection into `text.html.markdown` (keeps `.fw.md` as `markdown` so Vern’s spell check, hover, search, and Words continue working natively).
-- **Zero required dependencies:** Exposes `FwmdApi` (`apiVersion: 1`) so Vern, Motif, or other extensions can optionally register writing-system overrides, pickers, and custom fenced-block renderers.
+*Rich Text Editor (`Rich` mode): dual fonts across Tamil, Sena, and RTL Arabic, quiet accent-bar fenced divs (`TITLE`, `DESCRIPTION`, `DISCUSSION`), and a wrapping FLEx-style interlinear gloss.*
+
+## Quick start & file associations
+
+- **`*.fw.md` files** open automatically in the **FieldWorks Markdown Editor** (`fwmd.liveEditor`, default priority).
+- **Plain `*.md` files** stay in VS Code's standard text editor by default. To edit any Markdown file in the Rich Text Editor, run `Ctrl+Shift+P` → **`Edit file with Rich Text Editor`** (or use the editor title icon, or **Reopen With → FieldWorks Markdown Rich Text Editor**).
+- **Markdown Preview:** VS Code's built-in Markdown preview renders dual fonts, RTL/BiDi isolation, aligned `{.gloss}` tables, example numbering, and cross-references whenever a document declares `fwmd: 1` in front matter (ordinary `.md` files are untouched).
+
+## Rich Text Editor features
+
+- **Three editor modes (`Rich | Current | Source`):**
+  - **`Rich`**: True WYSIWYG editing with dual fonts, RTL isolation, inline `fwmd.*` diagnostics, and per-block verbatim Markdown round-tripping.
+  - **`Current`**: Shows colored FWMD syntax highlighting inline for the paragraph under the caret while keeping headings, tables, and glosses WYSIWYG.
+  - **`Source`**: Switches cleanly back to VS Code's native plain-text Markdown editor (also available from the title bar or **`FieldWorks Markdown: Open as Plain Text`**).
+- **FLEx-style interlinear glosses (`{.gloss}`):** Interactive wrapping morpheme/word grid for `\tx`, `\mb`, `\ge`, `\ps`, `\ft`, `\lt`, and `\nt` tiers, with automatic alignment checking.
+- **Keyboard-first commands (`Alt+/` and `/`):** Press `Alt+/` anywhere in the editor for Google Docs–style menu search across formatting, writing systems, tables, glosses, and view modes; type `/` at the start of a line or after space for the slash insert menu.
+- **Formatting & metadata:** Selection bubble bar, expandable `Aa` formatting row, collapsible YAML `Meta` front-matter drawer, and quiet accent-bar fenced divs (`::: {lang=...}`, `::: {.example}`).
+- **Vern & companion integration:** Renders HTML morphological parse tables on hover (`parsed (1)`, morphemes, glosses, grammatical info, and `Open in panel` command links), surfaces code-action quick fixes, and adapts cleanly to split panes and narrow viewports.
+- **Off-thread diagnostics & grammar:** Worker-thread checking reports all `fwmd.*` errors and warnings without blocking typing, alongside a TextMate grammar injection into `text.html.markdown`.
+
+![Dark mode Rich Text Editor with Vern morphological parse hover](https://raw.githubusercontent.com/johnml1135/Fieldworks-Markdown/main/docs/images/editor-dark-hover.png)
+
+*Dark Modern theme with a Vern Tamil morphological parse hover table.*
+
+![Current paragraph syntax mode with expanded Aa formatting row](https://raw.githubusercontent.com/johnml1135/Fieldworks-Markdown/main/docs/images/editor-current-syntax.png)
+
+*`Current` mode showing syntax-colored FWMD source for the active paragraph and the expanded `Aa` formatting row.*
+
+![Alt+/ menu action search](https://raw.githubusercontent.com/johnml1135/Fieldworks-Markdown/main/docs/images/editor-menu-search.png)
+
+*`Alt+/` menu action search filtering formatting, writing systems, glosses, and view actions.*
+
+![Compact responsive layout in a narrow 390px pane](https://raw.githubusercontent.com/johnml1135/Fieldworks-Markdown/main/docs/images/editor-compact-responsive.png)
+
+*Responsive `@container` layout for split panes and narrow viewports (390px).*
+
+## Commands
+
+| Command ID | Title | Where |
+|---|---|---|
+| `fwmd.openLive` | **Edit file with Rich Text Editor** | Command Palette, editor title bar |
+| `fwmd.openText` | **FieldWorks Markdown: Open as Plain Text** | Command Palette, editor title bar, status bar |
+| `fwmd.toggleVernacular` | **FieldWorks Markdown: Toggle Vernacular Span** | Command Palette (`Mod+Shift+V` in editor) |
+| `fwmd.toggleAnalysis` | **FieldWorks Markdown: Toggle Analysis Span** | Command Palette (`Mod+Shift+A` in editor) |
+| `fwmd.exitSpan` | **FieldWorks Markdown: Exit Writing-System Span** | Command Palette (`Mod+Shift+Space` or `Esc` in editor) |
+| `fwmd.insertGloss` | **FieldWorks Markdown: Insert Interlinear Example** | Command Palette (`Mod+Shift+G` in editor) |
+
+## Settings
+
+| Setting | Default | Description |
+|---|---|---|
+| `fwmd.fontSizeScales` | `{}` | Font size scale multipliers keyed by BCP 47 language tag for the Rich Text Editor (for example, `{ "ar": 1.25 }`). |
+| `fwmd.ignoreSpellcheckSourcesInVernacular` | `["cSpell"]` | Diagnostic sources (such as `cSpell`) to hide on vernacular, gloss, front-matter, and non-analysis-script spans in the Rich Text Editor so English spellcheckers do not underline vernacular words. |
+
+## Companion extension API (`FwmdApi` v1)
+
+Activate `johnml1135.fwmd` via `vscode.extensions.getExtension<FwmdApi>('johnml1135.fwmd')?.activate()` to plug into `FwmdApi` (`apiVersion: 1`):
+
+- **Preview & detection:** `extendMarkdownIt(md)`, `hasFwmdMarker(text)`
+- **Writing systems:** `registerWritingSystems(provider)`, `onDidChangeWritingSystems`
+- **Pickers & custom fenced blocks:** `registerPicker(kind, provider)` (`'link' | 'morpheme' | 'gloss' | 'picture'`), `registerCustomBlockRenderer(language, renderer)`
+- **Live editor state:** `getActiveWritingSystem()`, `onDidChangeActiveWritingSystem`, `getVisibleLiveDocuments()`, `onDidChangeVisibleLiveDocuments`
+
+## Install from VSIX
+
+From a release `.vsix` file:
+
+```sh
+code --install-extension fwmd-0.1.4.vsix
+```
+
+Or build and package from the monorepo root:
+
+```sh
+npm install
+npm run build
+npm --workspace=fwmd run package
+code --install-extension packages/vscode/fwmd-0.1.4.vsix
+```
